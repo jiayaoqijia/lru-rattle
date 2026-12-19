@@ -1,0 +1,374 @@
+-- Copyright 2026 The lru-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The entries of a table, as pairs, and what each step does to the table.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌
+from Rattle.alloc.specs.Vec use swap_remove
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set_other, at_set_same, at_take, same_or_not
+from Rattle.core.specs.Traits.Cmp use IsEquivalence
+from Rattle.core.specs.Traits.Hash use State
+from Rattle.lru.crate.proofs.Numbers use has_renamed, has_without, without_gone
+from Rattle.lru.specs.Pairs use AreApart, AreFiled, Fails, Kept, hash_of, pair_of, pairs_of
+from Rattle.lru.specs.Linked use Rings, fronted, has, renamed, without
+from Rattle.lru.types use table-Entry
+from native.Bool use eqb
+from native.List use get_elem?, get_elem?-eq-get_or, get_or, length, length-set, lengths, set
+from native.Nat use mod-lt
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub same_some : {A : Type 0} {x y : A} → some x ≡ some y → x ≡ y
+same_some {A} {x} {y} is = some-injective x y is
+
+pub clash : {b : Bool} → b ≡ true → b ≡ false → ⊥
+clash yes_is no_is = cc only (yes_is, no_is)
+
+mod _ {K V : Type 0} where
+  -- ---- Pairs
+
+  pub pairs_length : (entries : List (table-Entry K V)) → length (pairs_of entries) ≡ length entries
+  pairs_length [] = refl
+  pairs_length (_ ∷ rest) = ap suc (pairs_length rest)
+
+  pub pair_at : (entries : List (table-Entry K V)) (i : ℕ) (entry : table-Entry K V)
+      → get_elem? entries i ≡ some entry → get_elem? (pairs_of entries) i ≡ some (pair_of entry)
+  pair_at [] _ _ there = absurd (cc only (there))
+  pair_at (_ ∷ _) zero _ there = ap (λ it. some (pair_of it)) (same_some there)
+  pair_at (_ ∷ rest) (suc i) entry there = pair_at rest i entry there
+
+  pub entry_at : (entries : List (table-Entry K V)) (i : ℕ) (pair : K × V)
+      → get_elem? (pairs_of entries) i ≡ some pair
+      → (entry : table-Entry K V) × (get_elem? entries i ≡ some entry) × (pair_of entry ≡ pair)
+  entry_at [] _ _ there = absurd (cc only (there))
+  entry_at (entry ∷ _) zero _ there = (entry, refl, same_some there)
+  entry_at (_ ∷ rest) (suc i) pair there = entry_at rest i pair there
+
+  pub pairs_set : (entries : List (table-Entry K V)) (i : ℕ) (entry : table-Entry K V)
+      → pairs_of (set entries i entry) ≡ set (pairs_of entries) i (pair_of entry)
+  pairs_set [] _ _ = refl
+  pairs_set (_ ∷ _) zero _ = refl
+  pairs_set (first ∷ rest) (suc i) entry = ap (λ it. pair_of first ∷ it) (pairs_set rest i entry)
+
+  pub pairs_append : (entries : List (table-Entry K V)) (entry : table-Entry K V)
+      → pairs_of (entries ++ [ entry ]) ≡ pairs_of entries ++ [ pair_of entry ]
+  pairs_append [] _ = refl
+  pairs_append (first ∷ rest) entry = ap (λ it. pair_of first ∷ it) (pairs_append rest entry)
+
+-- ---- The last element in the place of another
+
+pub moved : {A : Type 0} (list : List A) (at : ℕ) (x : A) (last i : ℕ)
+    → last + 1 ≡ length list → at < length list → i < last
+    → get_elem? (swap_remove list at x) i ≡ get_elem? list (cond (eqb i at) last i)
+moved {A} list at x last i size inside below =
+    at_take new (length list - 1) i (omega only (size, below)) ∙ go (same_or_not i at)
+  where
+    end : ℕ
+    end = length list - 1
+    new : List A
+    new = set list at (get_or list end x)
+    go : (i ≡ at) ⊎ (i ≢ at) → get_elem? new i ≡ get_elem? list (cond (eqb i at) last i)
+    go (inl same) =
+        ap (get_elem? new) same ∙ at_set_same list at (get_or list end x) inside
+          ∙ sym (get_elem?-eq-get_or list x (omega only (size, below)))
+          ∙ ap (get_elem? list) (grind only (same, size))
+    go (inr other) = at_set_other list at i (get_or list end x) other ∙ ap (get_elem? list) (grind only (other))
+
+mod _ {K V : Type 0} (eq : K → K → Bool) (hash : K → State → State) where
+  -- ---- A new entry, after the others
+
+  pub filed_push : (entries : List (table-Entry K V)) (new : table-Entry K V) (index next : Rings) (ring : ℕ)
+      → AreFiled hash entries index
+      → index.items ≡ length entries
+      → next.rings ≡ index.rings
+      → ((i : ℕ) → i < index.rings → next.list i ≡ fronted ring index.items index.list i)
+      → ring ≡ new.hash % index.rings
+      → ring < index.rings
+      → new.hash ≡ hash_of hash new.key
+      → AreFiled hash (entries ++ [ new ]) next
+  filed_push entries new index next ring filed size rings lists ring_is inside hashed i entry there =
+      elim place [ inl below ↦ old below | inr end ↦ fresh end ]
+    where
+      known : i < length (entries ++ [ new ])
+      known = at_bound (entries ++ [ new ]) i there
+      place : (i < length entries) ⊎ (i ≡ length entries)
+      place = omega only (lengths, known)
+      Goal : table-Entry K V → Type 0
+      Goal it = (it.hash ≡ hash_of hash it.key) × (has i (next.list (it.hash % next.rings)) ≡ true)
+      old : i < length entries → Goal entry
+      old below =
+          let was = filed i entry (sym (at_front entries [ new ] i below) ∙ there) in
+          let at = entry.hash % index.rings in
+          let small : at < index.rings = mod-lt entry.hash (omega only (inside)) in
+          let grown : has i (fronted ring index.items index.list at) ≡ true = grind only (was.1) in
+          (was.0, ap (λ r. has i (next.list (entry.hash % r))) rings ∙ ap (has i) (lists at small) ∙ grown)
+      fresh : i ≡ length entries → Goal entry
+      fresh end =
+          let is : new ≡ entry = same_some (sym (at_back entries [ new ] i 0 (omega only (end))) ∙ there) in
+          let first : has i (fronted ring index.items index.list ring) ≡ true = grind only (end, size) in
+          subst Goal is
+            (hashed,
+              ap (λ r. has i (next.list (new.hash % r))) rings ∙ ap (λ r. has i (next.list r)) (sym ring_is)
+                ∙ ap (has i) (lists ring inside) ∙ first)
+
+  pub apart_push : (entries : List (table-Entry K V)) (new : table-Entry K V)
+      → IsEquivalence eq → AreApart eq entries → Fails (eq new.key) (pairs_of entries)
+      → AreApart eq (entries ++ [ new ])
+  apart_push entries new laws apart is_new i j one other at_i at_j same =
+      go (place i one at_i) (place j other at_j)
+    where
+      place : (k : ℕ) (entry : table-Entry K V) → get_elem? (entries ++ [ new ]) k ≡ some entry
+          → (get_elem? entries k ≡ some entry) ⊎ ((k ≡ length entries) × (entry ≡ new))
+      place k entry there =
+          let known : k < length (entries ++ [ new ]) = at_bound (entries ++ [ new ]) k there in
+          let cases : (k < length entries) ⊎ (k ≡ length entries) = omega only (lengths, known) in
+          elim cases [
+            | inl below ↦ inl (sym (at_front entries [ new ] k below) ∙ there)
+            | inr end ↦
+                inr (end, same_some (sym there ∙ at_back entries [ new ] k 0 (omega only (end))))
+          ]
+      go : (get_elem? entries i ≡ some one) ⊎ ((i ≡ length entries) × (one ≡ new))
+          → (get_elem? entries j ≡ some other) ⊎ ((j ≡ length entries) × (other ≡ new))
+          → i ≡ j
+      go (inl was_i) (inl was_j) = apart i j one other was_i was_j same
+      go (inl was_i) (inr (_, is)) =
+          absurd
+            (clash (laws.symm new.key one.key ∙ ap (λ it. eq one.key it.key) (sym is) ∙ same)
+              (is_new i (pair_of one) (pair_at entries i one was_i)))
+      go (inr (_, is)) (inl was_j) =
+          absurd
+            (clash (ap (λ it. eq it.key other.key) (sym is) ∙ same)
+              (is_new j (pair_of other) (pair_at entries j other was_j)))
+      go (inr (end_i, _)) (inr (end_j, _)) = end_i ∙ sym end_j
+
+  -- ---- Another value under the same key
+
+  pub same_key : (entries : List (table-Entry K V)) (at : ℕ) (old new : table-Entry K V)
+      → get_elem? entries at ≡ some old → old.key ≡ new.key → old.hash ≡ new.hash
+      → (i : ℕ) (entry : table-Entry K V) → get_elem? (set entries at new) i ≡ some entry
+      → (was : table-Entry K V) × (get_elem? entries i ≡ some was) × (was.key ≡ entry.key) × (was.hash ≡ entry.hash)
+  same_key entries at old new there key hashes i entry is =
+      elim (same_or_not i at) [
+        | inl same ↦
+            let new_is : new ≡ entry =
+              same_some
+                (sym (at_set_same entries at new (at_bound entries at there)) ∙ ap (get_elem? (set entries at new)) (sym same)
+                  ∙ is) in
+            (old, ap (get_elem? entries) same ∙ there, key ∙ ap (λ it. it.key) new_is,
+              hashes ∙ ap (λ it. it.hash) new_is)
+        | inr other ↦ (entry, sym (at_set_other entries at i new other) ∙ is, refl, refl)
+      ]
+
+  pub kept_value : (entries : List (table-Entry K V)) (order index : Rings) (at : ℕ) (old new : table-Entry K V)
+      → Kept eq hash entries order index
+      → get_elem? entries at ≡ some old → old.key ≡ new.key → old.hash ≡ new.hash
+      → Kept eq hash (set entries at new) order index
+  kept_value entries order index at old new kept there key hashes = record {
+    one = kept.one;
+    ordered = kept.ordered ∙ sym (length-set entries at new);
+    indexed = kept.indexed ∙ sym (length-set entries at new);
+    power = kept.power;
+    filed = λ i entry is.
+        let was = same_key entries at old new there key hashes i entry is in
+        let facts = kept.filed i was.0 was.1 in
+        (sym was.3 ∙ facts.0 ∙ ap (hash_of hash) was.2,
+          ap (λ h. has i (index.list (h % index.rings))) (sym was.3) ∙ facts.1);
+    apart = λ i j one other at_i at_j same.
+        let was_i = same_key entries at old new there key hashes i one at_i in
+        let was_j = same_key entries at old new there key hashes j other at_j in
+        kept.apart i j was_i.0 was_j.0 was_i.1 was_j.1 (ap (eq was_i.0.key) was_j.2 ∙ ap (λ k. eq k other.key) was_i.2 ∙ same);
+  }
+
+  -- ---- Another entry in the same place
+
+  set_place : (entries : List (table-Entry K V)) (at : ℕ) (new : table-Entry K V) → at < length entries
+      → (i : ℕ) (entry : table-Entry K V) → get_elem? (set entries at new) i ≡ some entry
+      → ((i ≡ at) × (new ≡ entry)) ⊎ ((i ≢ at) × (get_elem? entries i ≡ some entry))
+  set_place entries at new inside i entry is =
+      elim (same_or_not i at) [
+        | inl same ↦
+            inl
+              (same,
+                same_some (sym (at_set_same entries at new inside) ∙ ap (get_elem? (set entries at new)) (sym same) ∙ is))
+        | inr other ↦ inr (other, sym (at_set_other entries at i new other) ∙ is)
+      ]
+
+  pub filed_replace : (entries : List (table-Entry K V)) (new : table-Entry K V) (index next : Rings) (at ring : ℕ)
+      → AreFiled hash entries index
+      → at < length entries
+      → next.rings ≡ index.rings
+      → ((i : ℕ) → i < index.rings → next.list i ≡ fronted ring at (λ j. without at (index.list j)) i)
+      → ring ≡ new.hash % index.rings
+      → ring < index.rings
+      → new.hash ≡ hash_of hash new.key
+      → AreFiled hash (set entries at new) next
+  filed_replace entries new index next at ring filed inside rings lists ring_is small hashed i entry is =
+      go (set_place entries at new inside i entry is)
+    where
+      Goal : table-Entry K V → Type 0
+      Goal it = (it.hash ≡ hash_of hash it.key) × (has i (next.list (it.hash % next.rings)) ≡ true)
+      go : ((i ≡ at) × (new ≡ entry)) ⊎ ((i ≢ at) × (get_elem? entries i ≡ some entry)) → Goal entry
+      go (inl (same, new_is)) =
+          let first : has i (fronted ring at (λ j. without at (index.list j)) ring) ≡ true = grind only (same) in
+          subst Goal new_is
+            (hashed,
+              ap (λ r. has i (next.list (new.hash % r))) rings ∙ ap (λ r. has i (next.list r)) (sym ring_is)
+                ∙ ap (has i) (lists ring small) ∙ first)
+      go (inr (other, there)) =
+          let was = filed i entry there in
+          let here = entry.hash % index.rings in
+          let here_small : here < index.rings = mod-lt entry.hash (omega only (small)) in
+          let stays : has i (without at (index.list here)) ≡ true =
+            has_without at (index.list here) i ∙ grind only (was.1, other) in
+          let grown : has i (fronted ring at (λ j. without at (index.list j)) here) ≡ true = grind only (stays) in
+          (was.0,
+            ap (λ r. has i (next.list (entry.hash % r))) rings ∙ ap (has i) (lists here here_small) ∙ grown)
+
+  pub apart_replace : (entries : List (table-Entry K V)) (new : table-Entry K V) (at : ℕ)
+      → at < length entries
+      → IsEquivalence eq → AreApart eq entries → Fails (eq new.key) (pairs_of entries)
+      → AreApart eq (set entries at new)
+  apart_replace entries new at inside laws apart is_new i j one other at_i at_j same =
+      go (set_place entries at new inside i one at_i) (set_place entries at new inside j other at_j)
+    where
+      go : ((i ≡ at) × (new ≡ one)) ⊎ ((i ≢ at) × (get_elem? entries i ≡ some one))
+          → ((j ≡ at) × (new ≡ other)) ⊎ ((j ≢ at) × (get_elem? entries j ≡ some other))
+          → i ≡ j
+      go (inr (_, was_i)) (inr (_, was_j)) = apart i j one other was_i was_j same
+      go (inr (_, was_i)) (inl (_, is)) =
+          absurd
+            (clash (laws.symm new.key one.key ∙ ap (λ it. eq one.key it.key) is ∙ same)
+              (is_new i (pair_of one) (pair_at entries i one was_i)))
+      go (inl (_, is)) (inr (_, was_j)) =
+          absurd
+            (clash (ap (λ it. eq it.key other.key) is ∙ same)
+              (is_new j (pair_of other) (pair_at entries j other was_j)))
+      go (inl (end_i, _)) (inl (end_j, _)) = end_i ∙ sym end_j
+
+  -- ---- The last entry in the place of one that goes
+
+  source : (at last i : ℕ) → ℕ
+  source at last i = cond (eqb i at) last i
+
+  source_differs : (at last i j : ℕ) → i < last → j < last → source at last i ≡ source at last j → i ≡ j
+  unfolding source
+  source_differs at last i j below_i below_j same = grind only (below_i, below_j, same)
+
+  pub filed_remove : (entries rest : List (table-Entry K V)) (index next : Rings) (at last : ℕ)
+      → AreFiled hash entries index
+      → last + 1 ≡ length entries
+      → at < length entries
+      → length rest ≡ last
+      → ((i : ℕ) → i < last → get_elem? rest i ≡ get_elem? entries (cond (eqb i at) last i))
+      → 0 < index.rings
+      → next.rings ≡ index.rings
+      → ((i : ℕ) → i < index.rings → next.list i ≡ renamed last at (without at (index.list i)))
+      → AreFiled hash rest next
+  filed_remove entries rest index next at last filed size inside rest_size from some_rings rings lists i entry there =
+      let below : i < last = omega only (at_bound rest i there, rest_size) in
+      let was = filed (cond (eqb i at) last i) entry (sym (from i below) ∙ there) in
+      let here = entry.hash % index.rings in
+      let list = index.list here in
+      let in_old = has_without at list in
+      let moves : has i (renamed last at (without at list)) ≡ true =
+        has_renamed last at (without at list) i (without_gone at list) ∙ stays i below list was.1 in
+      (was.0,
+        ap (λ r. has i (next.list (entry.hash % r))) rings ∙ ap (has i) (lists here (mod-lt entry.hash some_rings)) ∙ moves)
+    where
+      stays : (i : ℕ) → i < last → (list : List ℕ) → has (cond (eqb i at) last i) list ≡ true
+          → cond (eqb i at) (has last (without at list)) (has i (without at list) && not (eqb i last)) ≡ true
+      stays i below list is = grind only (has_without at list last, has_without at list i, below, is)
+
+  pub apart_remove : (entries rest : List (table-Entry K V)) (at last : ℕ)
+      → AreApart eq entries
+      → length rest ≡ last
+      → ((i : ℕ) → i < last → get_elem? rest i ≡ get_elem? entries (cond (eqb i at) last i))
+      → AreApart eq rest
+  unfolding source
+  apart_remove entries rest at last apart size from i j one other at_i at_j same =
+      let below_i : i < last = omega only (at_bound rest i at_i, size) in
+      let below_j : j < last = omega only (at_bound rest j at_j, size) in
+      source_differs at last i j below_i below_j
+        (apart (cond (eqb i at) last i) (cond (eqb j at) last j) one other (sym (from i below_i) ∙ at_i)
+          (sym (from j below_j) ∙ at_j) same)
+
+  -- ---- What the table keeps, after each step
+
+  pub kept_order : (entries : List (table-Entry K V)) (order other index : Rings)
+      → Kept eq hash entries order index → other.rings ≡ order.rings → other.items ≡ order.items
+      → Kept eq hash entries other index
+  kept_order entries order other index kept rings items = record {
+    one = rings ∙ kept.one;
+    ordered = items ∙ kept.ordered;
+    indexed = kept.indexed;
+    power = kept.power;
+    filed = kept.filed;
+    apart = kept.apart;
+  }
+
+  pub kept_push : (entries : List (table-Entry K V)) (order other index next : Rings) (new : table-Entry K V) (ring : ℕ)
+      → IsEquivalence eq
+      → Kept eq hash entries order index
+      → (other.rings ≡ order.rings) × (other.items ≡ order.items + 1)
+      → (next.rings ≡ index.rings) × (next.items ≡ index.items + 1)
+      → ((i : ℕ) → i < index.rings → next.list i ≡ fronted ring index.items index.list i)
+      → (ring ≡ new.hash % index.rings) × (ring < index.rings)
+      → new.hash ≡ hash_of hash new.key
+      → Fails (eq new.key) (pairs_of entries)
+      → Kept eq hash (entries ++ [ new ]) other next
+  kept_push entries order other index next new ring laws kept ordered indexed lists at hashed is_new = record {
+    one = ordered.0 ∙ kept.one;
+    ordered = omega only (ordered.1, kept.ordered, lengths);
+    indexed = omega only (indexed.1, kept.indexed, lengths);
+    power = (kept.power.0, indexed.0 ∙ kept.power.1);
+    filed = filed_push entries new index next ring kept.filed kept.indexed indexed.0 lists at.0 at.1 hashed;
+    apart = apart_push entries new laws kept.apart is_new;
+  }
+
+  pub kept_replace : (entries : List (table-Entry K V)) (order other index next : Rings) (new : table-Entry K V)
+      (at ring : ℕ)
+      → IsEquivalence eq
+      → Kept eq hash entries order index
+      → at < length entries
+      → (other.rings ≡ order.rings) × (other.items ≡ order.items)
+      → (next.rings ≡ index.rings) × (next.items ≡ index.items)
+      → ((i : ℕ) → i < index.rings → next.list i ≡ fronted ring at (λ j. without at (index.list j)) i)
+      → (ring ≡ new.hash % index.rings) × (ring < index.rings)
+      → new.hash ≡ hash_of hash new.key
+      → Fails (eq new.key) (pairs_of entries)
+      → Kept eq hash (set entries at new) other next
+  kept_replace entries order other index next new at ring laws kept inside ordered indexed lists at_ring hashed is_new =
+      record {
+        one = ordered.0 ∙ kept.one;
+        ordered = ordered.1 ∙ kept.ordered ∙ sym (length-set entries at new);
+        indexed = indexed.1 ∙ kept.indexed ∙ sym (length-set entries at new);
+        power = (kept.power.0, indexed.0 ∙ kept.power.1);
+        filed = filed_replace entries new index next at ring kept.filed inside indexed.0 lists at_ring.0 at_ring.1 hashed;
+        apart = apart_replace entries new at inside laws kept.apart is_new;
+      }
+
+  pub kept_remove : (entries rest : List (table-Entry K V)) (order other index next : Rings) (at : ℕ)
+      → Kept eq hash entries order index
+      → at < length entries
+      → length entries ≡ length rest + 1
+      → ((i : ℕ) → i < length rest → get_elem? rest i ≡ get_elem? entries (cond (eqb i at) (length rest) i))
+      → (other.rings ≡ order.rings) × (other.items + 1 ≡ order.items)
+      → (next.rings ≡ index.rings) × (next.items + 1 ≡ index.items)
+      → ((i : ℕ) → i < index.rings → next.list i ≡ renamed next.items at (without at (index.list i)))
+      → 0 < index.rings
+      → Kept eq hash rest other next
+  kept_remove entries rest order other index next at kept inside size from ordered indexed lists some_rings =
+      let last_is : next.items ≡ length rest = omega only (indexed.1, kept.indexed, size) in
+      record {
+        one = ordered.0 ∙ kept.one;
+        ordered = omega only (ordered.1, kept.ordered, size);
+        indexed = last_is;
+        power = (kept.power.0, indexed.0 ∙ kept.power.1);
+        filed = filed_remove entries rest index next at (length rest) kept.filed (sym size) inside refl from some_rings indexed.0
+            (λ i small. lists i small ∙ ap (λ last. renamed last at (without at (index.list i))) last_is);
+        apart = apart_remove entries rest at (length rest) kept.apart refl from;
+      }

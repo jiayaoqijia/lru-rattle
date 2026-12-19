@@ -1,0 +1,162 @@
+-- Copyright 2026 The lru-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The functions on links, and the rings that they make.
+from RattleGenerated.Prelude use ThisTarget
+mod Links ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
+use Rattle.lru.crate.needs as needs
+from Rattle.lru.specs use next, prev
+from Rattle.lru.types use rings-Link
+from native.Bool use eqb
+from native.List use get_elem?, length, length-set, lengths, set, take
+from std.Bool use cond
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Reading and writing one link
+
+pub next_is : (links : List rings-Link) (at : ℕ) (link : rings-Link) → get_elem? links at ≡ some link
+    → (next links at ≡ link.next) × (prev links at ≡ link.prev)
+next_is (_ ∷ _) zero link is = grind_qf only (is)
+next_is (_ ∷ rest) (suc at) link is = next_is rest at link is
+next_is [] zero link is = grind_qf only (is)
+next_is [] (suc _) link is = grind_qf only (is)
+
+pub next_set : (links : List rings-Link) (at : ℕ) (link : rings-Link) (x : ℕ) → at < length links
+    → (next (set links at link) x ≡ cond (eqb x at) link.next (next links x))
+      × (prev (set links at link) x ≡ cond (eqb x at) link.prev (prev links x))
+next_set [] _ _ _ inside = absurd (omega)
+next_set (_ ∷ _) zero link zero _ = (refl, refl)
+next_set (_ ∷ _) zero link (suc x) _ = (grind, grind)
+next_set (_ ∷ _) (suc at) link zero _ = (grind, grind)
+next_set (_ ∷ rest) (suc at) link (suc x) inside =
+    let step = next_set rest at link x (omega only (inside)) in (grind only (step.0), grind only (step.1))
+
+pub next_take : (size : ℕ) (links : List rings-Link) (x : ℕ) → x < size
+    → (next (take size links) x ≡ next links x) × (prev (take size links) x ≡ prev links x)
+next_take zero _ _ below = absurd (omega)
+next_take (suc _) [] _ _ = (refl, refl)
+next_take (suc _) (_ ∷ _) zero _ = (refl, refl)
+next_take (suc size) (_ ∷ rest) (suc x) below = next_take size rest x (omega only (below))
+
+pub next_append : (links more : List rings-Link) (x : ℕ) → x < length links
+    → (next (links ++ more) x ≡ next links x) × (prev (links ++ more) x ≡ prev links x)
+next_append [] _ _ below = absurd (omega)
+next_append (_ ∷ _) _ zero _ = (refl, refl)
+next_append (_ ∷ rest) more (suc x) below = next_append rest more x (omega only (below))
+
+abbrev pub link : (prev next : ℕ) → rings-Link
+link prev next = record { prev = prev; next = next }
+
+-- Two neighbours are told of a new one.
+pub told : (links : List rings-Link) (before after n p : ℕ) (a b : rings-Link)
+    → before < length links → after < length links
+    → get_elem? links before ≡ some a
+    → get_elem? (set links before (link a.prev n)) after ≡ some b
+    → (x : ℕ)
+    → (next (set (set links before (link a.prev n)) after (link p b.next)) x ≡ cond (eqb x before) n (next links x))
+      × (prev (set (set links before (link a.prev n)) after (link p b.next)) x ≡ cond (eqb x after) p (prev links x))
+told links before after n p a b low high was then x =
+    let between = set links before (link a.prev n) in
+    let size : length between ≡ length links = length-set links before (link a.prev n) in
+    let was = next_is links before a was in
+    let then = next_is between after b then in
+    let first_set = next_set links before (link a.prev n) in
+    let second_set = next_set between after (link p b.next) x (omega only (high, size)) in
+    (grind only (second_set.0, (first_set x low).0, (first_set after low).0, then.0),
+      grind only (second_set.1, (first_set x low).1, was.1))
+
+-- ---- Taking out
+
+pub rings-unlink-in_bounds-links-2 {𝓁} : needs.rings-unlink-in_bounds-links-2-goal {𝓁}
+rings-unlink-in_bounds-links-2 known =
+    let is = next_is known.args.links.old known.args.at known.element-links.value known.element-links.is in
+    subst (λ i. i < length known.args.links.old) is.1 known.requires.bounds.1
+
+pub rings-unlink-in_bounds-links-3 {𝓁} : needs.rings-unlink-in_bounds-links-3-goal {𝓁}
+rings-unlink-in_bounds-links-3 known =
+    let is = next_is known.args.links.old known.args.at known.element-links.value known.element-links.is in
+    grind only (is.0, known.requires.bounds.0, lengths)
+
+pub rings-unlink-returns-clause-unnamed-2 {𝓁} : needs.rings-unlink-returns-clause-unnamed-2-goal {𝓁}
+rings-unlink-returns-clause-unnamed-2 known x =
+    let old = known.args.links.old in
+    let is = next_is old known.args.at known.element-links.value known.element-links.is in
+    let before = known.element-links.value.prev in
+    let after = known.element-links.value.next in
+    let low : before < length old = subst (λ i. i < length old) is.1 known.requires.bounds.1 in
+    let high : after < length old = subst (λ i. i < length old) is.0 known.requires.bounds.0 in
+    let it = told old before after after before known.element-links-2.value known.element-links-3.value low high
+      known.element-links-2.is known.element-links-3.is x in
+    let end = known.end-links in
+    (ap (λ links. next links x) end ∙ it.0 ∙ ap (λ i. cond (eqb x i) after (next old x)) (sym is.1)
+      ∙ ap (λ i. cond (eqb x (prev old known.args.at)) i (next old x)) (sym is.0),
+      ap (λ links. prev links x) end ∙ it.1 ∙ ap (λ i. cond (eqb x i) before (prev old x)) (sym is.0)
+      ∙ ap (λ i. cond (eqb x (next old known.args.at)) i (prev old x)) (sym is.1))
+
+-- ---- Putting in
+
+pub rings-link_after-in_bounds-links-4 {𝓁} : needs.rings-link_after-in_bounds-links-4-goal {𝓁}
+rings-link_after-in_bounds-links-4 known =
+    let is = next_is known.args.links.old known.args.place known.element-links.value known.element-links.is in
+    grind only (is.0, known.requires.bounds, lengths)
+
+pub rings-link_after-returns-clause-unnamed-2 {𝓁} : needs.rings-link_after-returns-clause-unnamed-2-goal {𝓁}
+rings-link_after-returns-clause-unnamed-2 known x =
+    let old = known.args.links.old in
+    let place = known.args.place in
+    let at = known.args.at in
+    let is = next_is old place known.element-links.value known.element-links.is in
+    let after = known.element-links.value.next in
+    let start = set old at (link place after) in
+    let size : length start ≡ length old = length-set old at (link place after) in
+    let high : after < length old = subst (λ i. i < length old) is.0 known.requires.bounds in
+    let it = told start place after at at known.element-links-3.value known.element-links-4.value
+      (omega only (known.requires.unnamed-1.0, size)) (omega only (high, size)) known.element-links-3.is
+      known.element-links-4.is x in
+    let put = next_set old at (link place after) x known.requires.unnamed-1.1 in
+    let end = known.end-links in
+    (ap (λ links. next links x) end ∙ it.0 ∙ ap (cond (eqb x place) at) put.0
+      ∙ ap (λ i. cond (eqb x place) at (cond (eqb x at) i (next old x))) (sym is.0),
+      ap (λ links. prev links x) end ∙ it.1 ∙ ap (cond (eqb x after) at) put.1
+      ∙ ap (λ i. cond (eqb x i) at (cond (eqb x at) place (prev old x))) (sym is.0))
+
+-- ---- Moving
+
+pub rings-relocate-in_bounds-links-2 {𝓁} : needs.rings-relocate-in_bounds-links-2-goal {𝓁}
+rings-relocate-in_bounds-links-2 known =
+    let is = next_is known.args.links.old known.args.from known.element-links.value known.element-links.is in
+    subst (λ i. i < length known.args.links.old) is.1 known.requires.bounds.1
+
+pub rings-relocate-in_bounds-links-3 {𝓁} : needs.rings-relocate-in_bounds-links-3-goal {𝓁}
+rings-relocate-in_bounds-links-3 known =
+    let is = next_is known.args.links.old known.args.from known.element-links.value known.element-links.is in
+    grind only (is.0, known.requires.bounds.0, lengths)
+
+pub rings-relocate-returns-clause-unnamed-2 {𝓁} : needs.rings-relocate-returns-clause-unnamed-2-goal {𝓁}
+rings-relocate-returns-clause-unnamed-2 known x =
+    let old = known.args.links.old in
+    let from = known.args.from in
+    let to = known.args.to in
+    let own = known.element-links.value in
+    let is = next_is old from own known.element-links.is in
+    let low : own.prev < length old = subst (λ i. i < length old) is.1 known.requires.bounds.1 in
+    let high : own.next < length old = subst (λ i. i < length old) is.0 known.requires.bounds.0 in
+    let a = known.element-links-2.value in
+    let b = known.element-links-3.value in
+    let it = told old own.prev own.next to to a b low high known.element-links-2.is known.element-links-3.is x in
+    let between = set (set old own.prev (link a.prev to)) own.next (link to b.next) in
+    let size : length between ≡ length old =
+      length-set (set old own.prev (link a.prev to)) own.next (link to b.next)
+      ∙ length-set old own.prev (link a.prev to) in
+    let put = next_set between to own x (omega only (known.requires.unnamed-1.1, size)) in
+    let end = known.end-links in
+    (ap (λ links. next links x) end ∙ put.0 ∙ ap (cond (eqb x to) own.next) it.0
+      ∙ ap (λ i. cond (eqb x to) i (cond (eqb x own.prev) to (next old x))) (sym is.0)
+      ∙ ap (λ i. cond (eqb x to) (next old from) (cond (eqb x i) to (next old x))) (sym is.1),
+      ap (λ links. prev links x) end ∙ put.1 ∙ ap (cond (eqb x to) own.prev) it.1
+      ∙ ap (λ i. cond (eqb x to) i (cond (eqb x own.next) to (prev old x))) (sym is.1)
+      ∙ ap (λ i. cond (eqb x to) (prev old from) (cond (eqb x i) to (prev old x))) (sym is.0))

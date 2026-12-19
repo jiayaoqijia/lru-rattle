@@ -1,0 +1,176 @@
+// Copyright 2026 The lru-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The pairs of a cache, in the order of their use.
+
+use crate::LruCache;
+use crate::table::Table;
+use std::hash::Hash;
+use std::iter::FusedIterator;
+use std::marker::Model;
+
+/// The pairs, the one that was used last first. A contract sees those that are left.
+#[keyed_by(Hash)]
+#[derive_where(Drop)]
+pub struct Iter<'a, K: Hash, V> {
+    table: &'a Table<K, V>,
+    /// The first and the last one, if any is left.
+    front: Option<usize>,
+    back: Option<usize>,
+    left: usize,
+
+    ghost spans: { specs.Spans table.now.recent front back left },
+}
+
+impl<'a, K: Hash, V> Model for Iter<'a, K, V> {
+    ghost Value = { List (K × V) };
+    ghost Iter = {
+        λ table front back left. specs.picked table.now.entries (take left (specs.from_item front table.now.recent))
+    };
+}
+
+impl<'a, K: Hash, V> Iterator for Iter<'a, K, V> {
+    type Item = (&'a K, &'a V);
+
+    ghost next_gives = { specs.iter.Lifted (specs.iter.YieldsFirstBy specs.seen_pair) };
+    ghost remaining = { specs.remaining.from_first specs.seen_pair };
+
+    #[inline]
+    fn next(&mut self) -> Option<(&'a K, &'a V)> {
+        self.table.laws();
+        if self.left == 0 {
+            return None;
+        }
+        match self.front {
+            Some(at) => {
+                self.front = self.table.after(at);
+                self.left -= 1;
+                Some(self.table.pair(at))
+            }
+            None => None,
+        }
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.table.laws();
+        (self.left, Some(self.left))
+    }
+}
+
+impl<'a, K: Hash, V> DoubleEndedIterator for Iter<'a, K, V> {
+    ghost next_back_gives = { specs.iter.Lifted (specs.iter.YieldsLastBy specs.seen_pair) };
+    ghost remaining_back = { specs.remaining.from_last specs.seen_pair };
+
+    #[inline]
+    fn next_back(&mut self) -> Option<(&'a K, &'a V)> {
+        self.table.laws();
+        if self.left == 0 {
+            return None;
+        }
+        match self.back {
+            Some(at) => {
+                self.back = self.table.before(at);
+                self.left -= 1;
+                Some(self.table.pair(at))
+            }
+            None => None,
+        }
+    }
+}
+
+impl<'a, K: Hash, V> ExactSizeIterator for Iter<'a, K, V> {
+    ghost len_gives = { λ it len. len ≡ length it };
+
+    #[inline]
+    fn len(&self) -> usize {
+        self.table.laws();
+        self.left
+    }
+}
+
+impl<'a, K: Hash, V> FusedIterator for Iter<'a, K, V> {}
+
+impl<'a, K: Hash, V> Clone for Iter<'a, K, V> {
+    ghost is_clone = { specs.clone.Equal };
+
+    #[inline]
+    fn clone(&self) -> Iter<'a, K, V> {
+        Iter { table: self.table, front: self.front, back: self.back, left: self.left }
+    }
+}
+
+/// The pairs, the one that was used longest ago first. A contract sees those that are left.
+#[keyed_by(Hash)]
+#[derive(Drop)]
+pub struct IntoIter<K: Hash, V> {
+    cache: LruCache<K, V>,
+}
+
+impl<K: Hash, V> Model for IntoIter<K, V> {
+    ghost Value = { List (K × V) };
+    ghost IntoIter = { λ cache. specs.reverse cache.pairs };
+}
+
+impl<K: Hash, V> Iterator for IntoIter<K, V> {
+    type Item = (K, V);
+
+    ghost next_gives = { specs.iter.Lifted specs.iter.YieldsFirst };
+    ghost remaining = { specs.remaining.from_first λ it. it };
+
+    #[inline]
+    fn next(&mut self) -> Option<(K, V)> {
+        self.cache.pop_lru()
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.cache.len(), Some(self.cache.len()))
+    }
+}
+
+impl<K: Hash, V> ExactSizeIterator for IntoIter<K, V> {
+    ghost len_gives = { λ it len. len ≡ length it };
+
+    #[inline]
+    fn len(&self) -> usize {
+        self.cache.len()
+    }
+}
+
+impl<K: Hash, V> FusedIterator for IntoIter<K, V> {}
+
+impl<K: Hash, V> LruCache<K, V> {
+    /// The pairs, the one that was used last first. This doesn't count as a use.
+    #[inline]
+    pub fn iter(&self) -> Iter<'_, K, V>
+        ensures { result ≡ self.now.pairs }
+    {
+        self.table.laws();
+        Iter { table: &self.table, front: self.table.newest(), back: self.table.oldest(), left: self.table.len() }
+    }
+}
+
+impl<'a, K: Hash, V> IntoIterator for &'a LruCache<K, V> {
+    type Item = (&'a K, &'a V);
+    type IntoIter = Iter<'a, K, V>;
+
+    ghost into_iter_gives = { λ it made. made ≡ it.now.pairs };
+
+    #[inline]
+    fn into_iter(self) -> Iter<'a, K, V> {
+        self.iter()
+    }
+}
+
+impl<K: Hash + Drop, V: Drop> IntoIterator for LruCache<K, V> {
+    type Item = (K, V);
+    type IntoIter = IntoIter<K, V>;
+
+    ghost into_iter_gives = { λ it made. made ≡ specs.reverse it.pairs };
+
+    #[inline]
+    fn into_iter(self) -> IntoIter<K, V> {
+        IntoIter { cache: self }
+    }
+}

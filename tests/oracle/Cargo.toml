@@ -1,0 +1,14 @@
+# Writes random runs of calls on a `LruCache`, with what the Rust crate gives.
+[package]
+name = "oracle"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+
+[dependencies]
+lru = "=0.19.2"
+
+[profile.release]
+debug-assertions = true
+overflow-checks = true

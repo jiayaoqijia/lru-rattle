@@ -1,0 +1,266 @@
+// Copyright 2026 The lru-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The entries of a cache, the hash table that finds them, and the order in which they were used.
+
+ghost { from native.List use get_elem?, set };
+
+use crate::rings::Rings;
+use std::collections::{HashKey, HashQuery};
+use std::hash::{Hash, hash_one};
+use std::marker::Model;
+use std::mem;
+
+#[derive(Drop)]
+pub(crate) struct Entry<K, V> {
+    key: K,
+    value: V,
+    hash: u64,
+}
+
+/// Entries have the numbers from 0 up. A contract sees the pairs by number, and the numbers in the order
+/// of use.
+#[keyed_by(Hash)]
+#[derive(Drop)]
+pub(crate) struct Table<K: Hash, V> {
+    entries: Vec<Entry<K, V>>,
+    /// One ring, with the entry that was used last at its front.
+    order: Rings,
+    /// A ring for each bucket of a hash table. Their number is a power of two.
+    index: Rings,
+
+    ghost kept: { specs.Kept K-PartialEq.eq K-Hash.hash entries order index },
+}
+
+impl<K: Hash, V> Model for Table<K, V> {
+    ghost Value = { specs.Table K V };
+    ghost Table = { λ entries order index. record { entries = specs.pairs_of entries; recent = order.list 0 } };
+}
+
+/// Where entries with this hash are.
+#[inline(always)]
+fn bucket(index: &Rings, hash: u64) -> usize
+    requires { (k : ℕ) × (index.now.rings ≡ 2 ^ k) }
+    ensures { (result ≡ hash % index.now.rings) × (result < index.now.rings) }
+{
+    hash as usize & (index.rings() - 1)
+}
+
+impl<K: Hash, V> Table<K, V> {
+    pub(crate) fn new() -> Table<K, V>
+        ensures { result ≡ record { entries = []; recent = [] } }
+    {
+        Table { entries: Vec::new(), order: Rings::new(1), index: Rings::new(8) }
+    }
+
+    /// It does nothing, and says what holds of all tables.
+    #[inline(always)]
+    pub(crate) fn laws(&self)
+        ensures { specs.Sound K-PartialEq.eq self.now }
+    {
+        self.order.laws();
+    }
+
+    #[inline(always)]
+    pub(crate) fn len(&self) -> usize
+        ensures { result ≡ length self.now.entries }
+    {
+        self.entries.len()
+    }
+
+    /// Finds the entry of a key, whose hash is `hash`.
+    #[inline]
+    pub(crate) fn find<Q: HashQuery>(&self, key: Q, hash: u64) -> Option<usize>
+    where
+        K: HashKey<Q>,
+        requires { hash ≡ specs.hash_of Q-Hash.hash key }
+        ensures {
+            specs.Finds (specs.against Q-PartialEq.eq K-Borrow.borrowed key) self.now.entries result
+        }
+    {
+        self.index.laws();
+        let mut at = self.index.first(bucket(&self.index, hash));
+        'search: while let Some(item) = at {
+            let entry = &self.entries[item];
+            if entry.hash == hash && key.eq_at(entry.key.borrow()) {
+                return Some(item);
+            }
+            at = self.index.after(item);
+        }
+        None
+    }
+
+    #[inline]
+    pub(crate) fn locate<Q: HashQuery>(&self, key: Q) -> Option<usize>
+    where
+        K: HashKey<Q>,
+        ensures {
+            specs.Finds (specs.against Q-PartialEq.eq K-Borrow.borrowed key) self.now.entries result
+        }
+    {
+        self.find(key, hash_one(&key))
+    }
+
+    /// The entry that was used last.
+    #[inline(always)]
+    pub(crate) fn newest(&self) -> Option<usize>
+        ensures { result ≡ specs.first self.now.recent }
+    {
+        self.order.first(0)
+    }
+
+    #[inline(always)]
+    pub(crate) fn oldest(&self) -> Option<usize>
+        ensures { result ≡ specs.last self.now.recent }
+    {
+        self.order.last(0)
+    }
+
+    /// The next entry, which was used before this one.
+    #[inline(always)]
+    pub(crate) fn after(&self, at: usize) -> Option<usize>
+        requires { at < length self.now.entries }
+        ensures {
+            (before rest : List ℕ) → self.now.recent ≡ before ++ at ∷ rest → result ≡ specs.first rest
+        }
+    {
+        self.order.after(at)
+    }
+
+    #[inline(always)]
+    pub(crate) fn before(&self, at: usize) -> Option<usize>
+        requires { at < length self.now.entries }
+        ensures {
+            (before rest : List ℕ) → self.now.recent ≡ before ++ at ∷ rest → result ≡ specs.last before
+        }
+    {
+        self.order.before(at)
+    }
+
+    #[inline(always)]
+    pub(crate) fn pair(&self, at: usize) -> (&K, &V)
+        requires { at < length self.now.entries }
+        ensures { get_elem? self.now.entries at ≡ Some (result.0.now, result.1.now) }
+    {
+        let entry = &self.entries[at];
+        (&entry.key, &entry.value)
+    }
+
+    #[inline(always)]
+    pub(crate) fn value_mut(&mut self, at: usize) -> &mut V
+        requires { at < length self.old.entries }
+        ensures {
+            (key : K)
+            × (get_elem? self.old.entries at ≡ Some (key, result.old))
+            × (self.new ≡ record { entries = set self.old.entries at (key, result.new); recent = self.old.recent })
+        }
+    {
+        &mut self.entries[at].value
+    }
+
+    /// Makes this entry the one that was used last.
+    #[inline]
+    pub(crate) fn touch(&mut self, at: usize)
+        requires { at < length self.old.entries }
+        ensures {
+            self.new ≡ record { entries = self.old.entries; recent = at ∷ specs.without at self.old.recent }
+        }
+    {
+        self.order.move_to_front(0, at);
+    }
+
+    /// Makes it the one that was used first.
+    #[inline]
+    pub(crate) fn demote(&mut self, at: usize)
+        requires { at < length self.old.entries }
+        ensures {
+            self.new ≡ record { entries = self.old.entries; recent = specs.without at self.old.recent ++ [ at ] }
+        }
+    {
+        self.order.move_to_back(0, at);
+    }
+
+    /// Adds an entry for a key that has none.
+    pub(crate) fn insert(&mut self, key: K, value: V, hash: u64)
+        requires { hash ≡ specs.hash_of K-Hash.hash key }
+        requires is_new { specs.Fails (K-PartialEq.eq key) self.old.entries }
+        ensures {
+            self.new
+            ≡ record {
+              entries = self.old.entries ++ [ (key, value) ];
+              recent = length self.old.entries ∷ self.old.recent;
+            }
+        }
+    {
+        if self.entries.len() >= self.index.rings() {
+            self.index = filed(&self.entries, self.index.rings() * 2);
+        }
+        let at = bucket(&self.index, hash);
+        self.index.push(at);
+        self.order.push(0);
+        self.entries.push(Entry { key, value, hash });
+    }
+
+    /// Puts an entry for a key that has none in the place of another, which it returns.
+    pub(crate) fn replace(&mut self, at: usize, key: K, value: V, hash: u64) -> (K, V)
+        requires { at < length self.old.entries }
+        requires hashed { hash ≡ specs.hash_of K-Hash.hash key }
+        requires is_new { specs.Fails (K-PartialEq.eq key) self.old.entries }
+        ensures value { get_elem? self.old.entries at ≡ Some result }
+        ensures after {
+            self.new
+            ≡ record {
+              entries = set self.old.entries at (key, value);
+              recent = at ∷ specs.without at self.old.recent;
+            }
+        }
+    {
+        let bucket = bucket(&self.index, hash);
+        self.index.move_to_front(bucket, at);
+        self.order.move_to_front(0, at);
+        let Entry { key, value, .. } = mem::replace(&mut self.entries[at], Entry { key, value, hash });
+        (key, value)
+    }
+
+    /// Takes an entry out. The last one gets its number.
+    pub(crate) fn remove(&mut self, at: usize) -> (K, V)
+        requires { at < length self.old.entries }
+        ensures { specs.Removes at self.old result self.new }
+    {
+        self.index.laws();
+        self.index.swap_remove(at);
+        self.order.swap_remove(at);
+        let Entry { key, value, .. } = self.entries.swap_remove(at);
+        (key, value)
+    }
+
+    pub(crate) fn clear(&mut self)
+    where
+        K: Drop,
+        V: Drop,
+        ensures { self.new ≡ record { entries = []; recent = [] } }
+    {
+        self.entries.clear();
+        self.order = Rings::new(1);
+        self.index = Rings::new(8);
+    }
+}
+
+/// A hash table of these entries, with this many buckets.
+fn filed<K: Hash, V>(entries: &[Entry<K, V>], rings: usize) -> Rings
+    requires { (k : ℕ) × (rings ≡ 2 ^ k) }
+    requires hashed {
+        (i : ℕ) (entry : _) → get_elem? entries.now i ≡ Some entry → entry.hash ≡ specs.hash_of K-Hash.hash entry.key
+    }
+    ensures counts { (result.rings ≡ rings) × (result.items ≡ length entries.now) }
+    ensures { specs.AreFiled K-Hash.hash entries.now result }
+{
+    let mut index = Rings::new(rings);
+    let mut count = 0;
+    while count < entries.len() {
+        let at = bucket(&index, entries[count].hash);
+        index.push(at);
+        count += 1;
+    }
+    index
+}

@@ -1,0 +1,202 @@
+-- Copyright 2026 The lru-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What a cache holds, and what each method does to that.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Traits.Hash use State, seed
+from Rattle.lru.specs.Linked use Distinct, Rings, first, has, last, renamed, without
+from Rattle.lru.types use Added, Entered, Evicted, Replaced, table-Entry
+from RattleOwnership.References use RefValue
+from native.Bool use eqb, ltb
+from native.List use get_elem?, length, take
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- The pairs, the one that was used last first, and how many there may be.
+pub record Cache (K V : Type 0) : Type 0 where
+  pub pairs : List (K × V)
+  pub cap : ℕ
+
+abbrev pub shown : {A : Type 0} → Option A → List A
+shown none = []
+shown (some x) = [ x ]
+
+mod _ {K V : Type 0} where
+  -- ---- Lists of pairs
+
+  -- The pair whose key passes the test. The keys of a cache differ, so at most one does.
+  abbrev pub find : (test : K → Bool) → List (K × V) → Option (K × V)
+  find _ [] = none
+  find test (pair ∷ rest) = cond (test pair.0) (some pair) (find test rest)
+
+  -- The pairs whose keys fail it.
+  abbrev pub unless : (test : K → Bool) → List (K × V) → List (K × V)
+  unless _ [] = []
+  unless test (pair ∷ rest) = cond (test pair.0) (unless test rest) (pair ∷ unless test rest)
+
+-- The number that a hash table uses for a key.
+abbrev pub hash_of : {Q : Type 0} (hash : Q → State → State) → Q → ℕ
+hash_of hash key = (hash key seed).word
+
+-- The table inside, where a pair has a number.
+pub record Table (K V : Type 0) : Type 0 where
+  pub entries : List (K × V)
+  -- The numbers, the one that was used last first.
+  pub recent : List ℕ
+
+mod _ {K V : Type 0} where
+  -- Every number is there once, and no two keys are equal.
+  pub record Sound (eq : K → K → Bool) (it : Table K V) : Type 0 where
+    pub apart : (i j : ℕ) (one other : K × V) → get_elem? it.entries i ≡ some one → get_elem? it.entries j ≡ some other
+        → eq one.0 other.0 ≡ true → i ≡ j
+    pub distinct : Distinct it.recent
+    pub inside : (i : ℕ) → has i it.recent ≡ true → i < length it.entries
+    pub covers : (i : ℕ) → i < length it.entries → has i it.recent ≡ true
+
+  -- No key passes the test, or just that of entry `at` does.
+  abbrev pub Fails : (test : K → Bool) → List (K × V) → Type 0
+  Fails test entries = (i : ℕ) (pair : K × V) → get_elem? entries i ≡ some pair → test pair.0 ≡ false
+
+  abbrev pub Passes : (test : K → Bool) → List (K × V) → (at : ℕ) → Type 0
+  Passes test entries at =
+      (at < length entries) × ((i : ℕ) (pair : K × V) → get_elem? entries i ≡ some pair → test pair.0 ≡ eqb i at)
+
+  abbrev pub Finds : (test : K → Bool) → List (K × V) → Option ℕ → Type 0
+  Finds test entries none = Fails test entries
+  Finds test entries (some at) = Passes test entries at
+
+  -- Entry `at` goes, and the last entry takes its place.
+  pub record Removes (at : ℕ) (old : Table K V) (gone : K × V) (new : Table K V) : Type 0 where
+    pub is : get_elem? old.entries at ≡ some gone
+    pub size : length new.entries + 1 ≡ length old.entries
+    pub entries : (i : ℕ) → i < length new.entries
+        → get_elem? new.entries i ≡ get_elem? old.entries (cond (eqb i at) (length new.entries) i)
+    pub recent : new.recent ≡ renamed (length new.entries) at (without at old.recent)
+
+  -- ---- The fields of the table
+
+  abbrev pub pair_of : table-Entry K V → K × V
+  pair_of entry = (entry.key, entry.value)
+
+  abbrev pub pairs_of : List (table-Entry K V) → List (K × V)
+  pairs_of [] = []
+  pairs_of (entry ∷ rest) = pair_of entry ∷ pairs_of rest
+
+  -- Each entry is in the ring that its hash says.
+  abbrev pub AreFiled : (hash : K → State → State) → List (table-Entry K V) → Rings → Type 0
+  AreFiled hash entries index =
+      (i : ℕ) (entry : table-Entry K V) → get_elem? entries i ≡ some entry
+      → (entry.hash ≡ hash_of hash entry.key) × (has i (index.list (entry.hash % index.rings)) ≡ true)
+
+  abbrev pub AreApart : (eq : K → K → Bool) → List (table-Entry K V) → Type 0
+  AreApart eq entries =
+      (i j : ℕ) (one other : table-Entry K V) → get_elem? entries i ≡ some one → get_elem? entries j ≡ some other
+      → eq one.key other.key ≡ true → i ≡ j
+
+  pub record Kept (eq : K → K → Bool) (hash : K → State → State) (entries : List (table-Entry K V)) (order index : Rings)
+      : Type 0 where
+    pub one : order.rings ≡ 1
+    pub ordered : order.items ≡ length entries
+    pub indexed : index.items ≡ length entries
+    pub power : (k : ℕ) × (index.rings ≡ 2 ^ k)
+    pub filed : AreFiled hash entries index
+    pub apart : AreApart eq entries
+
+  -- ---- Numbers and pairs
+
+  -- The pairs with these numbers.
+  abbrev pub picked : List (K × V) → List ℕ → List (K × V)
+  picked _ [] = []
+  picked entries (i ∷ rest) = shown (get_elem? entries i) ++ picked entries rest
+
+  -- ---- What the methods of a cache do
+
+  abbrev pub empty : (cap : ℕ) → Cache K V
+  empty cap = record { pairs = []; cap = cap }
+
+  abbrev pub value_of : Option (K × V) → Option V
+  value_of none = none
+  value_of (some pair) = some pair.1
+
+  abbrev pub knows : (test : K → Bool) → List (K × V) → Bool
+  knows _ [] = false
+  knows test (pair ∷ rest) = test pair.0 || knows test rest
+
+  -- A pair whose key passes becomes the one that was used last, or the one that was used first.
+  abbrev pub promoted : (test : K → Bool) → Cache K V → Cache K V
+  promoted test it = record { pairs = shown (find test it.pairs) ++ unless test it.pairs; cap = it.cap }
+
+  abbrev pub demoted : (test : K → Bool) → Cache K V → Cache K V
+  demoted test it = record { pairs = unless test it.pairs ++ shown (find test it.pairs); cap = it.cap }
+
+  -- It goes.
+  abbrev pub popped : (test : K → Bool) → Cache K V → Cache K V
+  popped test it = record { pairs = unless test it.pairs; cap = it.cap }
+
+  -- It gets another value.
+  abbrev pub with_value : (test : K → Bool) → V → List (K × V) → List (K × V)
+  with_value _ _ [] = []
+  with_value test value (pair ∷ rest) = cond (test pair.0) (pair.0, value) pair ∷ with_value test value rest
+
+  -- Only the pairs that were used last stay, up to this many.
+  abbrev pub kept_to : (count cap : ℕ) → List (K × V) → Cache K V
+  kept_to count cap pairs = record { pairs = take count pairs; cap = cap }
+
+  -- A known key keeps its place in memory, so the cache goes on holding the old one. A new pair pushes out the one that
+  -- was used longest ago, if the cache is full.
+  abbrev pub put : (eq : K → K → Bool) (key : K) (value : V) → Cache K V → Cache K V
+  put eq key value it = record {
+    pairs = elim (find (eq key) it.pairs) [
+        | some old ↦ (old.0, value) ∷ unless (eq key) it.pairs
+        | none ↦ (key, value) ∷ take (it.cap - 1) it.pairs
+      ];
+    cap = it.cap;
+  }
+
+  -- What comes back: the new key with the old value, or the pair that was pushed out.
+  abbrev pub pushed : (eq : K → K → Bool) (key : K) → Cache K V → Option (K × V)
+  pushed eq key it =
+      elim (find (eq key) it.pairs) [
+        | some old ↦ some (key, old.1)
+        | none ↦ cond (ltb (length it.pairs) it.cap) none (last it.pairs)
+      ]
+
+  -- The same, as the method that `put` and `push` share gives it.
+  abbrev pub entered : (eq : K → K → Bool) (key : K) → Cache K V → Entered K V
+  entered eq key it =
+      elim (find (eq key) it.pairs) [
+        | some old ↦ Replaced key old.1
+        | none ↦
+            cond (ltb (length it.pairs) it.cap) Added
+              (elim (last it.pairs) [ some pair ↦ Evicted pair.0 pair.1 | none ↦ Added ])
+      ]
+
+  -- What holds of all caches: they aren't over their limit, and no two keys are equal.
+  abbrev pub Apart : (eq : K → K → Bool) → List (K × V) → Type 0
+  Apart _ [] = Unit
+  Apart eq (pair ∷ rest) = (find (eq pair.0) rest ≡ none) × Apart eq rest
+
+  pub record Lawful (eq : K → K → Bool) (it : Cache K V) : Type 0 where
+    pub room : 0 < it.cap
+    pub fits : length it.pairs ≤ it.cap
+    pub apart : Apart eq it.pairs
+
+-- ---- Reading the order from a number on, for the iterators
+
+abbrev pub from_item : Option ℕ → List ℕ → List ℕ
+from_item none _ = []
+from_item (some _) [] = []
+from_item (some item) (x ∷ rest) = cond (eqb x item) (x ∷ rest) (from_item (some item) rest)
+
+-- `count` numbers are left, the first is `front` and the last `back`.
+abbrev pub Spans : List ℕ → (front back : Option ℕ) (count : ℕ) → Type 0
+Spans recent front back count =
+    (before mid after : List ℕ) × (recent ≡ before ++ (mid ++ after)) × (count ≡ length mid)
+    × (count ≢ 0 → (front ≡ first mid) × (back ≡ last mid))
+
+abbrev pub seen_pair : {K V : Type 0} → RefValue K × RefValue V → K × V
+seen_pair pair = (pair.0.now, pair.1.now)

@@ -1,0 +1,120 @@
+-- Copyright 2026 The lru-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Lists of items that are linked in both directions, and what each step does to them.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌
+from Rattle.lru.types use rings-Link
+from native.Bool use eqb, ltb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+pub record Rings : Type 0 where
+  pub rings : ℕ
+  pub items : ℕ
+  pub list : ℕ → List ℕ
+
+-- ---- Lists of numbers
+
+abbrev pub has : ℕ → List ℕ → Bool
+has _ [] = false
+has item (x ∷ rest) = eqb x item || has item rest
+
+abbrev pub Distinct : List ℕ → Type 0
+Distinct [] = Unit
+Distinct (x ∷ rest) = (has x rest ≡ false) × Distinct rest
+
+abbrev pub without : ℕ → List ℕ → List ℕ
+without _ [] = []
+without item (x ∷ rest) = cond (eqb x item) (without item rest) (x ∷ without item rest)
+
+abbrev pub rename : (from to : ℕ) → ℕ → ℕ
+rename from to x = cond (eqb x from) to x
+
+abbrev pub renamed : (from to : ℕ) → List ℕ → List ℕ
+renamed _ _ [] = []
+renamed from to (x ∷ rest) = rename from to x ∷ renamed from to rest
+
+abbrev pub first : {A : Type 0} → List A → Option A
+first [] = none
+first (x ∷ _) = some x
+
+abbrev pub last_or : {A : Type 0} → Option A → List A → Option A
+last_or other [] = other
+last_or _ (x ∷ rest) = last_or (some x) rest
+
+abbrev pub last : {A : Type 0} → List A → Option A
+last = last_or none
+
+abbrev pub fronted : (ring item : ℕ) → (ℕ → List ℕ) → ℕ → List ℕ
+fronted ring item lists i = cond (eqb i ring) (item ∷ lists i) (lists i)
+
+abbrev pub backed : (ring item : ℕ) → (ℕ → List ℕ) → ℕ → List ℕ
+backed ring item lists i = cond (eqb i ring) (lists i ++ [ item ]) (lists i)
+
+-- Each item is in one list, once.
+pub record Listed (it : Rings) : Type 0 where
+  pub distinct : (ring : ℕ) → ring < it.rings → Distinct (it.list ring)
+  pub inside : (ring : ℕ) → ring < it.rings → (item : ℕ) → has item (it.list ring) ≡ true → item < it.items
+  pub covers : (item : ℕ) → item < it.items → (ring : ℕ) × (ring < it.rings) × (has item (it.list ring) ≡ true)
+
+-- ---- Links
+
+abbrev pub nowhere : rings-Link
+nowhere = record { prev = 0; next = 0 }
+
+abbrev pub next : List rings-Link → ℕ → ℕ
+next links at = (get_or links at nowhere).next
+
+abbrev pub prev : List rings-Link → ℕ → ℕ
+prev links at = (get_or links at nowhere).prev
+
+abbrev pub Unlinks : (at : ℕ) → (old new : List rings-Link) → Type 0
+Unlinks at old new =
+    (x : ℕ)
+    → (next new x ≡ cond (eqb x (prev old at)) (next old at) (next old x))
+      × (prev new x ≡ cond (eqb x (next old at)) (prev old at) (prev old x))
+
+abbrev pub Inserts : (place at : ℕ) → (old new : List rings-Link) → Type 0
+Inserts place at old new =
+    (x : ℕ)
+    → (next new x ≡ cond (eqb x place) at (cond (eqb x at) (next old place) (next old x)))
+      × (prev new x ≡ cond (eqb x (next old place)) at (cond (eqb x at) place (prev old x)))
+
+abbrev pub Relocates : (from to : ℕ) → (old new : List rings-Link) → Type 0
+Relocates from to old new =
+    (x : ℕ)
+    → (next new x ≡ cond (eqb x to) (next old from) (cond (eqb x (prev old from)) to (next old x)))
+      × (prev new x ≡ cond (eqb x to) (prev old from) (cond (eqb x (next old from)) to (prev old x)))
+
+-- The items from `at` on, until a link leads to the end of a ring.
+abbrev pub walk : (fuel rings : ℕ) → List rings-Link → (at : ℕ) → List ℕ
+walk zero _ _ _ = []
+walk (suc fuel) rings links at =
+    cond (ltb at rings) [] ((at - rings) ∷ walk fuel rings links (next links at))
+
+abbrev pub list_of : (rings : ℕ) → List rings-Link → (ring : ℕ) → List ℕ
+list_of rings links ring = walk (length links) rings links (next links ring)
+
+-- From `x`, the links lead through these items to the end of the ring, and back.
+abbrev pub Path : (rings : ℕ) → List rings-Link → (x : ℕ) → List ℕ → (ring : ℕ) → Type 0
+Path _ links x [] ring = (next links x ≡ ring) × (prev links ring ≡ x)
+Path rings links x (item ∷ rest) ring =
+    (next links x ≡ rings + item) × (prev links (rings + item) ≡ x)
+    × Path rings links (rings + item) rest ring
+
+-- The rings have these lists. Each item is in one of them, but for `free`.
+pub record Holds (free rings : ℕ) (links : List rings-Link) (lists : ℕ → List ℕ) : Type 0 where
+  pub paths : (ring : ℕ) → ring < rings → Path rings links ring (lists ring) ring
+  pub distinct : (ring : ℕ) → ring < rings → Distinct (lists ring)
+  pub inside : (ring : ℕ) → ring < rings → (item : ℕ) → has item (lists ring) ≡ true → rings + item < length links
+  pub covers : (item : ℕ) → rings + item < length links → item ≢ free
+      → (ring : ℕ) × (ring < rings) × (has item (lists ring) ≡ true)
+  pub ends : (ring : ℕ) → ring < rings → ring < length links
+
+abbrev pub Ringed : (rings : ℕ) → List rings-Link → Type 0
+Ringed rings links = Holds (length links) rings links (list_of rings links)

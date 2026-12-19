@@ -1,0 +1,375 @@
+-- Copyright 2026 The lru-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What a step of the table means for the pairs in their order.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_bound, at_front, at_set_other, at_set_same, has_some, same_or_not
+from Rattle.lru.crate.proofs.Numbers use
+    either, distinct_without, few, has_without, length_without, without_absent, without_gone
+from Rattle.lru.crate.proofs.Pairs use clash, same_some
+from Rattle.lru.specs.Linked use Distinct, first, has, last, last_or, rename, renamed, without
+from Rattle.lru.specs.Pairs use
+    Apart, Fails, Passes, Removes, Sound, Table, find, knows, picked, shown, unless, with_value
+from native.Bool use eqb
+from native.List use drop, get_elem?, length, lengths, set, take
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub same_yes : (x y : ℕ) → x ≡ y → eqb x y ≡ true
+same_yes x y same = grind only (same)
+
+pub other_no : (x y : ℕ) → x ≢ y → eqb x y ≡ false
+other_no x y other = grind only (other)
+
+-- ---- Numbers that are all inside
+
+abbrev pub Inside : (size : ℕ) → List ℕ → Type 0
+Inside size recent = (i : ℕ) → has i recent ≡ true → i < size
+
+inside_rest : {size : ℕ} (x : ℕ) (rest : List ℕ) → Inside size (x ∷ rest) → Inside size rest
+inside_rest x rest inside i here = inside i (grind only (here))
+
+inside_first : {size : ℕ} (x : ℕ) (rest : List ℕ) → Inside size (x ∷ rest) → x < size
+inside_first x rest inside = inside x (grind)
+
+inside_without : {size : ℕ} (at : ℕ) (recent : List ℕ) → Inside size recent → Inside size (without at recent)
+inside_without at recent inside i here = inside i (grind only (has_without at recent i, here))
+
+-- If they are all there, there are no fewer.
+full : (n : ℕ) (list : List ℕ) → Distinct list → ((i : ℕ) → i < n → has i list ≡ true) → n ≤ length list
+full zero _ _ _ = omega
+full (suc n) list distinct covers =
+    let more = full n (without n list) (distinct_without n list distinct)
+      (λ i below. has_without n list i ∙ grind only (covers i (omega only (below)), below)) in
+    omega only (more, length_without n list distinct (covers n (omega)))
+
+last_in : (list : List ℕ) (other : Option ℕ) (at : ℕ) → last_or other list ≡ some at
+    → (has at list ≡ true) ⊎ ((list ≡ []) × (other ≡ some at))
+last_in [] _ _ is = inr (refl, is)
+last_in (x ∷ rest) _ at is =
+    elim (last_in rest (some x) at is) [
+      | inl there ↦ inl (grind only (there))
+      | inr (_, same) ↦ inl (grind only (same_some same))
+    ]
+
+pub last_has : (list : List ℕ) (at : ℕ) → last list ≡ some at → has at list ≡ true
+last_has list at is = elim (last_in list none at is) [ inl there ↦ there | inr (_, no_is) ↦ absurd (cc only (no_is)) ]
+
+without_last : (list : List ℕ) (at : ℕ) → Distinct list → last list ≡ some at
+    → without at list ≡ take (length list - 1) list
+without_last [] _ _ _ = refl
+without_last (x ∷ []) at _ is = grind only (same_some is)
+without_last (x ∷ y ∷ rest) at (apart, more) is =
+    let there = last_has (y ∷ rest) at is in
+    let count : suc (length (y ∷ rest) - 1) ≡ length (x ∷ y ∷ rest) - 1 = omega only (lengths) in
+    let differs : eqb x at ≡ false =
+      elim (either (eqb x at)) [ inl same ↦ absurd (grind only (same, apart, there)) | inr other ↦ other ] in
+    ap (λ b. cond b (without at (y ∷ rest)) (x ∷ without at (y ∷ rest))) differs
+      ∙ ap (λ it. x ∷ it) (without_last (y ∷ rest) at more is)
+      ∙ ap (λ n. take n (x ∷ y ∷ rest)) count
+
+mod _ {K V : Type 0} where
+  -- ---- Picking
+
+  one_shown : (entries : List (K × V)) (i : ℕ) → i < length entries
+      → (pair : K × V) × (get_elem? entries i ≡ some pair)
+        × ((more : List (K × V)) → shown (get_elem? entries i) ++ more ≡ pair ∷ more)
+  one_shown entries i inside =
+      let there = has_some entries i inside in (there.0, there.1, λ more. ap (λ it. shown it ++ more) there.1)
+
+  pub picked_append : (entries : List (K × V)) (one other : List ℕ)
+      → picked entries (one ++ other) ≡ picked entries one ++ picked entries other
+  picked_append _ [] _ = refl
+  picked_append entries (x ∷ rest) other =
+      ap (λ it. shown (get_elem? entries x) ++ it) (picked_append entries rest other)
+        ∙ sym (append_assoc (shown (get_elem? entries x)) (picked entries rest) (picked entries other))
+
+  pub picked_size : (entries : List (K × V)) (recent : List ℕ) → Inside (length entries) recent
+      → length (picked entries recent) ≡ length recent
+  picked_size _ [] _ = refl
+  picked_size entries (x ∷ rest) inside =
+      let one = one_shown entries x (inside_first x rest inside) in
+      ap length (one.2 (picked entries rest)) ∙ ap suc (picked_size entries rest (inside_rest x rest inside))
+
+  picked_take : (entries : List (K × V)) (recent : List ℕ) → Inside (length entries) recent → (n : ℕ)
+      → picked entries (take n recent) ≡ take n (picked entries recent)
+  picked_take _ _ _ zero = refl
+  picked_take _ [] _ (suc _) = refl
+  picked_take entries (x ∷ rest) inside (suc n) =
+      let one = one_shown entries x (inside_first x rest inside) in
+      one.2 (picked entries (take n rest))
+        ∙ ap (λ it. one.0 ∷ it) (picked_take entries rest (inside_rest x rest inside) n)
+        ∙ ap (take (suc n)) (sym (one.2 (picked entries rest)))
+
+  picked_last : (entries : List (K × V)) (recent : List ℕ) (other : Option ℕ) → Inside (length entries) recent
+      → (before : Option (K × V)) → ((at : ℕ) → other ≡ some at → before ≡ get_elem? entries at)
+      → (at : ℕ) → last_or other recent ≡ some at → last_or before (picked entries recent) ≡ get_elem? entries at
+  picked_last _ [] _ _ _ same at is = same at is
+  picked_last entries (x ∷ rest) _ inside _ _ at is =
+      let one = one_shown entries x (inside_first x rest inside) in
+      ap (last_or _) (one.2 (picked entries rest))
+        ∙ picked_last entries rest (some x) (inside_rest x rest inside) (some one.0)
+          (λ i here. sym one.1 ∙ ap (get_elem? entries) (same_some here)) at is
+
+  -- ---- The pair of a key
+
+  pub picked_find : (test : K → Bool) (entries : List (K × V)) (at : ℕ) → Passes test entries at
+      → (recent : List ℕ) → Inside (length entries) recent
+      → (find test (picked entries recent) ≡ cond (has at recent) (get_elem? entries at) none)
+        × (unless test (picked entries recent) ≡ picked entries (without at recent))
+  picked_find _ _ _ _ [] _ = (refl, refl)
+  picked_find test entries at passes (x ∷ rest) inside =
+      let one = one_shown entries x (inside_first x rest inside) in
+      let tested : test one.0.0 ≡ eqb x at = passes.1 x one.0 one.1 in
+      let more = picked_find test entries at passes rest (inside_rest x rest inside) in
+      elim (either (eqb x at)) [
+        | inl same ↦
+            let here : x ≡ at = grind only (same) in
+            (ap (find test) (one.2 (picked entries rest))
+              ∙ ap (λ b. cond b (some one.0) (find test (picked entries rest))) (tested ∙ same)
+              ∙ sym one.1 ∙ ap (get_elem? entries) here
+              ∙ ap (λ b. cond (b || has at rest) (get_elem? entries at) none) (sym same),
+              ap (unless test) (one.2 (picked entries rest))
+                ∙ ap (λ b. cond b (unless test (picked entries rest)) (one.0 ∷ unless test (picked entries rest)))
+                  (tested ∙ same)
+                ∙ more.1
+                ∙ ap (λ b. picked entries (cond b (without at rest) (x ∷ without at rest))) (sym same))
+        | inr other ↦
+            (ap (find test) (one.2 (picked entries rest))
+              ∙ ap (λ b. cond b (some one.0) (find test (picked entries rest))) (tested ∙ other)
+              ∙ more.0
+              ∙ ap (λ b. cond (b || has at rest) (get_elem? entries at) none) (sym other),
+              ap (unless test) (one.2 (picked entries rest))
+                ∙ ap (λ b. cond b (unless test (picked entries rest)) (one.0 ∷ unless test (picked entries rest)))
+                  (tested ∙ other)
+                ∙ ap (λ it. one.0 ∷ it) more.1
+                ∙ sym (one.2 (picked entries (without at rest)))
+                ∙ ap (λ b. picked entries (cond b (without at rest) (x ∷ without at rest))) (sym other))
+      ]
+
+  pub picked_none : (test : K → Bool) (entries : List (K × V))
+      → (recent : List ℕ) → Inside (length entries) recent
+      → ((i : ℕ) (pair : K × V) → has i recent ≡ true → get_elem? entries i ≡ some pair → test pair.0 ≡ false)
+      → (find test (picked entries recent) ≡ none)
+        × (unless test (picked entries recent) ≡ picked entries recent)
+  picked_none _ _ [] _ _ = (refl, refl)
+  picked_none test entries (x ∷ rest) inside fails =
+      let one = one_shown entries x (inside_first x rest inside) in
+      let tested : test one.0.0 ≡ false = fails x one.0 (grind) one.1 in
+      let more = picked_none test entries rest (inside_rest x rest inside)
+        (λ i pair here there. fails i pair (grind only (here)) there) in
+      (ap (find test) (one.2 (picked entries rest))
+        ∙ ap (λ b. cond b (some one.0) (find test (picked entries rest))) tested ∙ more.0,
+        ap (unless test) (one.2 (picked entries rest))
+          ∙ ap (λ b. cond b (unless test (picked entries rest)) (one.0 ∷ unless test (picked entries rest))) tested
+          ∙ ap (λ it. one.0 ∷ it) more.1 ∙ sym (one.2 (picked entries rest)))
+
+  pub knows_some : (test : K → Bool) (pairs : List (K × V)) (pair : K × V) → find test pairs ≡ some pair
+      → knows test pairs ≡ true
+  knows_some _ [] _ is = absurd (cc only (is))
+  knows_some test (first ∷ rest) pair is =
+      elim (either (test first.0)) [
+        | inl passes ↦ ap (λ b. b || knows test rest) passes
+        | inr fails ↦
+            ap (λ b. b || knows test rest) fails
+              ∙ knows_some test rest pair (ap (λ b. cond b (some first) (find test rest)) (sym fails) ∙ is)
+      ]
+
+  pub knows_none : (test : K → Bool) (pairs : List (K × V)) → find test pairs ≡ none → knows test pairs ≡ false
+  knows_none _ [] _ = refl
+  knows_none test (first ∷ rest) is =
+      elim (either (test first.0)) [
+        | inl passes ↦ absurd (grind only (passes, is))
+        | inr fails ↦
+            ap (λ b. b || knows test rest) fails
+              ∙ knows_none test rest (ap (λ b. cond b (some first) (find test rest)) (sym fails) ∙ is)
+      ]
+
+  -- ---- Changed entries
+
+  pub picked_set : (entries : List (K × V)) (at : ℕ) (pair : K × V) (recent : List ℕ) → has at recent ≡ false
+      → picked (set entries at pair) recent ≡ picked entries recent
+  picked_set _ _ _ [] _ = refl
+  picked_set entries at pair (x ∷ rest) absent =
+      let differs : x ≢ at = λ same. absurd (grind only (same, absent)) in
+      let gone : has at rest ≡ false = grind only (absent) in
+      ap (λ it. shown it ++ picked (set entries at pair) rest) (at_set_other entries at x pair differs)
+        ∙ ap (λ it. shown (get_elem? entries x) ++ it) (picked_set entries at pair rest gone)
+
+  pub picked_changed : (test : K → Bool) (entries : List (K × V)) (at : ℕ) (key : K) (old new : V)
+      → Passes test entries at → get_elem? entries at ≡ some (key, old)
+      → (recent : List ℕ) → Inside (length entries) recent
+      → picked (set entries at (key, new)) recent ≡ with_value test new (picked entries recent)
+  picked_changed _ _ _ _ _ _ _ _ [] _ = refl
+  picked_changed test entries at key old new passes there (x ∷ rest) inside =
+      let one = one_shown entries x (inside_first x rest inside) in
+      let tested : test one.0.0 ≡ eqb x at = passes.1 x one.0 one.1 in
+      let now : get_elem? (set entries at (key, new)) x ≡ some (cond (test one.0.0) (one.0.0, new) one.0) =
+        elim (same_or_not x at) [
+          | inl same ↦
+              let is : one.0 ≡ (key, old) = same_some (sym one.1 ∙ ap (get_elem? entries) same ∙ there) in
+              ap (get_elem? (set entries at (key, new))) same ∙ at_set_same entries at (key, new) passes.0
+                ∙ ap (λ k. some (k, new)) (sym (ap (λ it. it.0) is))
+                ∙ ap (λ b. some (cond b (one.0.0, new) one.0)) (sym (tested ∙ same_yes x at same))
+          | inr other ↦
+              at_set_other entries at x (key, new) other ∙ one.1
+                ∙ ap (λ b. some (cond b (one.0.0, new) one.0)) (sym (tested ∙ other_no x at other))
+        ] in
+      ap (λ it. shown it ++ picked (set entries at (key, new)) rest) now
+        ∙ ap (λ it. cond (test one.0.0) (one.0.0, new) one.0 ∷ it)
+          (picked_changed test entries at key old new passes there rest (inside_rest x rest inside))
+        ∙ ap (with_value test new) (sym (one.2 (picked entries rest)))
+
+  pub picked_more : (entries : List (K × V)) (pair : K × V) (recent : List ℕ) → Inside (length entries) recent
+      → picked (entries ++ [ pair ]) recent ≡ picked entries recent
+  picked_more _ _ [] _ = refl
+  picked_more entries pair (x ∷ rest) inside =
+      ap (λ it. shown it ++ picked (entries ++ [ pair ]) rest)
+        (at_front entries [ pair ] x (inside_first x rest inside))
+        ∙ ap (λ it. shown (get_elem? entries x) ++ it) (picked_more entries pair rest (inside_rest x rest inside))
+
+  picked_moved : (entries others : List (K × V)) (at : ℕ)
+      → length others + 1 ≡ length entries → at < length entries
+      → ((i : ℕ) → i < length others → get_elem? others i ≡ get_elem? entries (cond (eqb i at) (length others) i))
+      → (recent : List ℕ) → Inside (length entries) recent → has at recent ≡ false
+      → picked others (renamed (length others) at recent) ≡ picked entries recent
+  picked_moved _ _ _ _ _ _ [] _ _ = refl
+  picked_moved entries others at size here from (x ∷ rest) inside absent =
+      let last = length others in
+      let low = inside_first x rest inside in
+      let differs : x ≢ at = λ same. absurd (grind only (same, absent)) in
+      let gone : has at rest ≡ false = grind only (absent) in
+      let one : get_elem? others (rename last at x) ≡ get_elem? entries x =
+        elim (same_or_not x last) [
+          | inl same ↦
+              let back : at < last = omega only (size, here, same, differs) in
+              ap (get_elem? others) (grind only (same)) ∙ from at back ∙ ap (get_elem? entries) (grind only (same))
+          | inr other ↦
+              let below : x < last = omega only (size, low, other) in
+              ap (get_elem? others) (grind only (other)) ∙ from x below
+                ∙ ap (get_elem? entries) (grind only (differs))
+        ] in
+      ap (λ it. shown it ++ picked others (renamed last at rest)) one
+        ∙ ap (λ it. shown (get_elem? entries x) ++ it)
+          (picked_moved entries others at size here from rest (inside_rest x rest inside) gone)
+
+  -- ---- A sound table
+
+  abbrev pub pairs_in : Table K V → List (K × V)
+  pairs_in it = picked it.entries it.recent
+
+  mod _ (eq : K → K → Bool) (it : Table K V) (sound : Sound eq it) where
+    pub sound_size : length (pairs_in it) ≡ length it.entries
+    sound_size =
+        let fewer = few (length it.entries) it.recent sound.distinct sound.inside in
+        let more = full (length it.entries) it.recent sound.distinct sound.covers in
+        omega only (picked_size it.entries it.recent sound.inside, fewer, more)
+
+    pub sound_some : (test : K → Bool) (at : ℕ) (pair : K × V) → Passes test it.entries at
+        → get_elem? it.entries at ≡ some pair
+        → (find test (pairs_in it) ≡ some pair)
+          × (unless test (pairs_in it) ≡ picked it.entries (without at it.recent))
+          × (knows test (pairs_in it) ≡ true)
+    sound_some test at pair passes there =
+        let both = picked_find test it.entries at passes it.recent sound.inside in
+        let found = both.0 ∙ ap (λ b. cond b (get_elem? it.entries at) none) (sound.covers at passes.0) ∙ there in
+        (found, both.1, knows_some test (pairs_in it) pair found)
+
+    pub sound_none : (test : K → Bool) → Fails test it.entries
+        → (find test (pairs_in it) ≡ none) × (unless test (pairs_in it) ≡ pairs_in it)
+          × (knows test (pairs_in it) ≡ false)
+    sound_none test fails =
+        let both = picked_none test it.entries it.recent sound.inside (λ i pair _ there. fails i pair there) in
+        (both.0, both.1, knows_none test (pairs_in it) both.0)
+
+    -- The entry goes to the front or to the end, or it goes.
+    pub sound_front : (test : K → Bool) (at : ℕ) → Passes test it.entries at
+        → picked it.entries (at ∷ without at it.recent) ≡ shown (find test (pairs_in it)) ++ unless test (pairs_in it)
+    sound_front test at passes =
+        let there = has_some it.entries at passes.0 in
+        let facts = sound_some test at there.0 passes there.1 in
+        ap (λ o. shown o ++ picked it.entries (without at it.recent)) (there.1 ∙ sym facts.0)
+          ∙ ap (λ rest. shown (find test (pairs_in it)) ++ rest) (sym facts.1)
+
+    pub sound_back : (test : K → Bool) (at : ℕ) → Passes test it.entries at
+        → picked it.entries (without at it.recent ++ [ at ])
+          ≡ unless test (pairs_in it) ++ shown (find test (pairs_in it))
+    sound_back test at passes =
+        let there = has_some it.entries at passes.0 in
+        let facts = sound_some test at there.0 passes there.1 in
+        picked_append it.entries (without at it.recent) [ at ]
+          ∙ ap (λ rest. picked it.entries (without at it.recent) ++ rest)
+            (append-nil (shown (get_elem? it.entries at)) ∙ ap shown (there.1 ∙ sym facts.0))
+          ∙ ap (λ rest. rest ++ shown (find test (pairs_in it))) (sym facts.1)
+
+    pub sound_removed : (at : ℕ) (gone : K × V) (new : Table K V) → Removes at it gone new
+        → pairs_in new ≡ picked it.entries (without at it.recent)
+    sound_removed at gone new removes =
+        ap (picked new.entries) removes.recent
+          ∙ picked_moved it.entries new.entries at removes.size (at_bound it.entries at removes.is) removes.entries
+            (without at it.recent) (inside_without at it.recent sound.inside) (without_gone at it.recent)
+
+    pub sound_last : (at : ℕ) → last it.recent ≡ some at
+        → (at < length it.entries) × (last (pairs_in it) ≡ get_elem? it.entries at)
+          × (picked it.entries (without at it.recent) ≡ take (length (pairs_in it) - 1) (pairs_in it))
+    sound_last at is =
+        (sound.inside at (last_has it.recent at is),
+          picked_last it.entries it.recent none sound.inside none (λ i no_is. absurd (cc only (no_is))) at is,
+          ap (picked it.entries) (without_last it.recent at sound.distinct is)
+            ∙ picked_take it.entries it.recent sound.inside (length it.recent - 1)
+            ∙ ap (λ n. take (n - 1) (pairs_in it)) (sym (picked_size it.entries it.recent sound.inside)))
+
+    pub sound_first : (at : ℕ) → first it.recent ≡ some at
+        → (at < length it.entries) × (first (pairs_in it) ≡ get_elem? it.entries at)
+          × (picked it.entries (without at it.recent) ≡ drop 1 (pairs_in it))
+    sound_first at is = go it.recent sound.distinct sound.inside is
+      where
+        go : (recent : List ℕ) → Distinct recent → Inside (length it.entries) recent → first recent ≡ some at
+            → (at < length it.entries) × (first (picked it.entries recent) ≡ get_elem? it.entries at)
+              × (picked it.entries (without at recent) ≡ drop 1 (picked it.entries recent))
+        go [] _ _ is = absurd (cc only (is))
+        go (x ∷ rest) (apart, _) inside is =
+            let same = same_some is in
+            let low = inside_first x rest inside in
+            let one = one_shown it.entries x low in
+            let skips : without at (x ∷ rest) ≡ rest =
+              ap (λ i. without i (x ∷ rest)) (sym same)
+                ∙ ap (λ b. cond b (without x rest) (x ∷ without x rest)) (same_yes x x refl)
+                ∙ without_absent x rest apart in
+            (subst (λ i. i < length it.entries) same low,
+              ap first (one.2 (picked it.entries rest)) ∙ sym one.1 ∙ ap (get_elem? it.entries) same,
+              ap (picked it.entries) skips ∙ ap (drop 1) (sym (one.2 (picked it.entries rest))))
+
+    pub sound_apart : Apart eq (pairs_in it)
+    sound_apart = go it.recent sound.distinct sound.inside
+      where
+        go : (recent : List ℕ) → Distinct recent → Inside (length it.entries) recent
+            → Apart eq (picked it.entries recent)
+        go [] _ _ = tt
+        go (x ∷ rest) (absent, distinct) inside =
+            let more = inside_rest x rest inside in
+            let one = one_shown it.entries x (inside_first x rest inside) in
+            let alone : (i : ℕ) (pair : K × V) → has i rest ≡ true → get_elem? it.entries i ≡ some pair
+                → eq one.0.0 pair.0 ≡ false =
+              λ i pair here there.
+                elim (either (eq one.0.0 pair.0)) [
+                  | inl same ↦
+                      let equal : x ≡ i = sound.apart x i one.0 pair one.1 there same in
+                      absurd (clash here (ap (λ j. has j rest) (sym equal) ∙ absent))
+                  | inr other ↦ other
+                ] in
+            subst (Apart eq) (sym (one.2 (picked it.entries rest)))
+              ((picked_none (eq one.0.0) it.entries rest more alone).0, go rest distinct more)
+
+  pub none_picked : (entries : List (K × V)) (recent : List ℕ) → last recent ≡ none → recent ≡ []
+  none_picked _ [] _ = refl
+  none_picked entries (x ∷ rest) is = absurd (go rest (some x) (λ e. absurd (cc only (e))) is)
+    where
+      go : (rest : List ℕ) (other : Option ℕ) → other ≢ none → last_or other rest ≡ none → ⊥
+      go [] _ there is = there is
+      go (y ∷ more) _ _ is = go more (some y) (λ e. absurd (cc only (e))) is

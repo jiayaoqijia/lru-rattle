@@ -1,0 +1,600 @@
+-- Copyright 2026 The lru-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The methods of the table.
+from RattleGenerated.Prelude use ThisTarget, bit_and
+mod Tables {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌-◌, ◌<◌, ◌^◌
+use Rattle.lru.crate.needs {𝓁} as needs
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, has_some, take_next
+from Rattle.lru.crate.proofs.Pairs use
+    entry_at, filed_push, kept_order, kept_push, kept_remove, kept_replace, kept_value, moved,
+    pair_at, pairs_append, pairs_length, pairs_set
+from Rattle.lru.crate.proofs.Numbers use has_append
+from Rattle.lru.crate.proofs.Search use
+    Walks, fewer_left, left_from, nothing_found, one_found, other_hash, walk_at, walk_goes_on,
+    walk_starts
+from Rattle.lru.specs use
+    AreApart, AreFiled, Fails, Finds, Kept, Listed, Removes, Rings, Sound, Table, first, has,
+    pair_of, pairs_of, renamed, without
+from Rattle.lru.types use table-Entry
+from Rattle.std.specs.Collections.Query use against
+from native.Bits use bit_and-two-pow-sub-one
+from native.Bool use eqb
+from native.List use get_elem?, length, length-take, set, take, take-length
+from native.Nat use mod-lt, one-le-pow, pow-suc
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Laws
+
+some_first : {rings : ℕ} → rings ≡ 1 → 0 < rings
+some_first one = omega only (one)
+
+pub rings-impl-Rings-laws-returns : needs.rings-impl-Rings-laws-returns-goal
+rings-impl-Rings-laws-returns known =
+    let links = known.fields_of-self.links in
+    let rings = known.fields_of-self.rings in
+    let holds = known.invariant_of-self.ringed in
+    subst Listed (sym known.fields_of-self.is)
+      (record {
+        distinct = holds.distinct;
+        inside = λ ring small item here. omega only (holds.inside ring small item here);
+        covers = λ item below. holds.covers item (omega only (below)) (λ e. omega only (e, below));
+      })
+
+pub table-bucket-returns : needs.table-bucket-returns-goal
+table-bucket-returns known =
+    let power = known.requires in
+    let rings = known.args.index.now.rings in
+    let mask : known.rings.result - 1 ≡ 2 ^ power.0 - 1 =
+      ap (λ it. it - 1) (known.rings.ensures.value ∙ power.1) in
+    let is = ap (bit_and known.args.hash) mask ∙ bit_and-two-pow-sub-one power.0 known.args.hash
+      ∙ ap (λ it. known.args.hash % it) (sym power.1) in
+    let some_rings : 0 < rings = subst (λ it. 0 < it) (sym power.1) (one-le-pow power.0 2 (omega)) in
+    (is, subst (λ it. it < rings) (sym is) (mod-lt known.args.hash some_rings))
+
+-- ---- Reading
+
+mod _ {K V : Type 0} (eq : K → K → Bool) (entries : List (table-Entry K V)) (order : Rings) where
+  sound : order.rings ≡ 1 → order.items ≡ length entries → AreApart eq entries → Listed order
+      → Sound eq (record { entries = pairs_of entries; recent = order.list 0 })
+  sound one items apart listed = record {
+    apart = λ i j one other at_i at_j same.
+        let here = entry_at entries i one at_i in
+        let there = entry_at entries j other at_j in
+        apart i j here.0 there.0 here.1 there.1
+          (ap (λ it. eq it.0 there.0.key) here.2 ∙ ap (λ it. eq one.0 it.0) there.2 ∙ same);
+    distinct = listed.distinct 0 first_ring;
+    inside = λ i here. omega only (listed.inside 0 first_ring i here, items, pairs_length entries);
+    covers = λ i below.
+        let there = listed.covers i (omega only (below, items, pairs_length entries)) in
+        let zero_is : there.0 ≡ 0 = omega only (there.1, one) in
+        subst (λ ring. has i (order.list ring) ≡ true) zero_is there.2;
+  }
+    where
+      first_ring : 0 < order.rings
+      first_ring = omega only (one)
+
+pub table-impl-Table-K-V-laws-returns : needs.table-impl-Table-K-V-laws-returns-goal
+table-impl-Table-K-V-laws-returns g known =
+    let kept = known.invariant_of-self.kept in
+    subst (Sound g.K-PartialEq.eq) (sym known.fields_of-self.is)
+      (sound g.K-PartialEq.eq known.fields_of-self.entries known.fields_of-self.order kept.one kept.ordered kept.apart
+        known.laws.ensures.value)
+
+pub table-impl-Table-K-V-after-after-requires : needs.table-impl-Table-K-V-after-after-requires-goal
+table-impl-Table-K-V-after-after-requires _ known =
+    omega only
+      (subst (λ it. known.args.at < length it.entries) known.fields_of-self.is known.requires,
+        known.invariant_of-self.kept.ordered, pairs_length known.fields_of-self.entries)
+
+pub table-impl-Table-K-V-after-returns : needs.table-impl-Table-K-V-after-returns-goal
+table-impl-Table-K-V-after-returns _ known before rest is =
+    known.after.ensures.value 0 (some_first known.invariant_of-self.kept.one) before rest
+      (ap (λ it. it.recent) (sym known.fields_of-self.is) ∙ is)
+
+pub table-impl-Table-K-V-before-before-requires : needs.table-impl-Table-K-V-before-before-requires-goal
+table-impl-Table-K-V-before-before-requires _ known =
+    omega only
+      (subst (λ it. known.args.at < length it.entries) known.fields_of-self.is known.requires,
+        known.invariant_of-self.kept.ordered, pairs_length known.fields_of-self.entries)
+
+pub table-impl-Table-K-V-before-returns : needs.table-impl-Table-K-V-before-returns-goal
+table-impl-Table-K-V-before-returns _ known before rest is =
+    known.before-2.ensures.value 0 (some_first known.invariant_of-self.kept.one) before rest
+      (ap (λ it. it.recent) (sym known.fields_of-self.is) ∙ is)
+
+pub table-impl-Table-K-V-len-returns : needs.table-impl-Table-K-V-len-returns-goal
+table-impl-Table-K-V-len-returns _ known =
+    known.len.ensures.value ∙ sym (pairs_length known.fields_of-self.entries)
+      ∙ ap (λ it. length it.entries) (sym known.fields_of-self.is)
+
+pub table-impl-Table-K-V-pair-in_bounds-value : needs.table-impl-Table-K-V-pair-in_bounds-value-goal
+table-impl-Table-K-V-pair-in_bounds-value _ known =
+    omega only
+      (ap length known.deref-entry.ensures.value, pairs_length known.fields_of-self.entries,
+        subst (λ it. known.args.at < length it.entries) known.fields_of-self.is known.requires)
+
+pub table-impl-Table-K-V-pair-returns : needs.table-impl-Table-K-V-pair-returns-goal
+table-impl-Table-K-V-pair-returns _ known =
+    let entry = known.element-value.value in
+    ap (λ it. get_elem? it.entries known.args.at) known.fields_of-self.is
+      ∙ pair_at known.fields_of-self.entries known.args.at entry
+        (ap (λ it. get_elem? it known.args.at) (sym known.deref-entry.ensures.value) ∙ known.element-value.is)
+
+-- ---- Changing a value or the order
+
+abbrev made : {K V : Type 0} → List (K × V) → List ℕ → Table K V
+made entries recent = record { entries = entries; recent = recent }
+
+pub table-impl-Table-K-V-value_mut-in_bounds-value : needs.table-impl-Table-K-V-value_mut-in_bounds-value-goal
+table-impl-Table-K-V-value_mut-in_bounds-value _ known =
+    omega only
+      (ap length known.deref_mut.ensures.before, pairs_length known.fields_of-self.entries,
+        subst (λ it. known.args.at < length it.entries) known.fields_of-self.is known.requires)
+
+pub table-impl-Table-K-V-value_mut-invariant_of-self : needs.table-impl-Table-K-V-value_mut-invariant_of-self-goal
+table-impl-Table-K-V-value_mut-invariant_of-self g known =
+    let entries = known.fields_of-self.entries in
+    let old = known.element-value.value in
+    let new : table-Entry g.K.Value g.V.Value =
+      record { key = old.key; value = known.borrow-value.new; hash = old.hash } in
+    let there = ap (λ it. get_elem? it known.args.at) (sym known.deref_mut.ensures.before) ∙ known.element-value.is in
+    let is = sym known.deref_mut.ensures.after ∙ known.end-value
+      ∙ ap (λ it. set it known.args.at new) known.deref_mut.ensures.before in
+    record {
+      kept = subst
+          (λ it. Kept g.K-PartialEq.eq g.K-Hash.hash it known.fields_of-self.order known.fields_of-self.index) (sym is)
+          (kept_value g.K-PartialEq.eq g.K-Hash.hash entries known.fields_of-self.order known.fields_of-self.index
+            known.args.at old new known.invariant_of-self.kept there refl refl);
+    }
+
+pub table-impl-Table-K-V-value_mut-returns : needs.table-impl-Table-K-V-value_mut-returns-goal
+table-impl-Table-K-V-value_mut-returns g known =
+    let entries = known.fields_of-self.entries in
+    let at = known.args.at in
+    let old = known.element-value.value in
+    let new : table-Entry g.K.Value g.V.Value =
+      record { key = old.key; value = known.borrow-value.new; hash = old.hash } in
+    let there = ap (λ it. get_elem? it at) (sym known.deref_mut.ensures.before) ∙ known.element-value.is in
+    let is = sym known.deref_mut.ensures.after ∙ known.end-value ∙ ap (λ it. set it at new) known.deref_mut.ensures.before in
+    let before = known.fields_of-self.is in
+    (old.key, ap (λ it. get_elem? it.entries at) before ∙ pair_at entries at old there,
+      known.end-self
+        ∙ ap (λ it. made it (known.fields_of-self.order.list 0)) (ap pairs_of is ∙ pairs_set entries at new)
+        ∙ ap (λ it. made (set it.entries at (old.key, known.borrow-value.new)) it.recent) (sym before))
+
+-- The first ring, and an entry that the order knows.
+front_bounds : {K V : Type 0} (entries : List (table-Entry K V)) (order : Rings) (it : Table K V) (at : ℕ)
+    → it ≡ made (pairs_of entries) (order.list 0) → order.rings ≡ 1 → order.items ≡ length entries
+    → at < length it.entries → (0 < order.rings) × (at < order.items)
+front_bounds entries order it at is one items inside =
+    let inside = subst (λ it. at < length it.entries) is inside in
+    (omega only (one), omega only (inside, items, pairs_length entries))
+
+pub table-impl-Table-K-V-touch-move_to_front-requires : needs.table-impl-Table-K-V-touch-move_to_front-requires-goal
+table-impl-Table-K-V-touch-move_to_front-requires _ known =
+    let kept = known.invariant_of-self.kept in
+    front_bounds known.fields_of-self.entries known.fields_of-self.order known.args.self.old known.args.at
+      known.fields_of-self.is kept.one kept.ordered known.requires
+
+pub table-impl-Table-K-V-demote-move_to_back-requires : needs.table-impl-Table-K-V-demote-move_to_back-requires-goal
+table-impl-Table-K-V-demote-move_to_back-requires _ known =
+    let kept = known.invariant_of-self.kept in
+    front_bounds known.fields_of-self.entries known.fields_of-self.order known.args.self.old known.args.at
+      known.fields_of-self.is kept.one kept.ordered known.requires
+
+pub table-impl-Table-K-V-touch-invariant_of-self : needs.table-impl-Table-K-V-touch-invariant_of-self-goal
+table-impl-Table-K-V-touch-invariant_of-self g known =
+    let counts = known.move_to_front.ensures.counts in
+    record {
+      kept = kept_order g.K-PartialEq.eq g.K-Hash.hash known.fields_of-self.entries known.fields_of-self.order
+          known.borrow-move_to_front.new known.fields_of-self.index known.invariant_of-self.kept counts.0 counts.1;
+    }
+
+pub table-impl-Table-K-V-demote-invariant_of-self : needs.table-impl-Table-K-V-demote-invariant_of-self-goal
+table-impl-Table-K-V-demote-invariant_of-self g known =
+    let counts = known.move_to_back.ensures.counts in
+    record {
+      kept = kept_order g.K-PartialEq.eq g.K-Hash.hash known.fields_of-self.entries known.fields_of-self.order
+          known.borrow-move_to_back.new known.fields_of-self.index known.invariant_of-self.kept counts.0 counts.1;
+    }
+
+pub table-impl-Table-K-V-touch-returns : needs.table-impl-Table-K-V-touch-returns-goal
+table-impl-Table-K-V-touch-returns _ known =
+    let at = known.args.at in
+    known.end-self
+      ∙ ap (made (pairs_of known.fields_of-self.entries))
+        (known.move_to_front.ensures.unnamed-2 0 (some_first known.invariant_of-self.kept.one))
+      ∙ ap (λ it. made it.entries (at ∷ without at it.recent)) (sym known.fields_of-self.is)
+
+pub table-impl-Table-K-V-demote-returns : needs.table-impl-Table-K-V-demote-returns-goal
+table-impl-Table-K-V-demote-returns _ known =
+    let at = known.args.at in
+    known.end-self
+      ∙ ap (made (pairs_of known.fields_of-self.entries))
+        (known.move_to_back.ensures.unnamed-2 0 (some_first known.invariant_of-self.kept.one))
+      ∙ ap (λ it. made it.entries (without at it.recent ++ [ at ])) (sym known.fields_of-self.is)
+
+-- ---- A new entry
+
+doubled : (rings k : ℕ) → rings ≡ 2 ^ k → rings * 2 ≡ 2 ^ suc k
+doubled rings k is = ap (λ it. it * 2) is ∙ sym (pow-suc 2 k)
+
+pub table-impl-Table-K-V-insert-filed-index-requires-clause-unnamed-1
+    : needs.table-impl-Table-K-V-insert-filed-index-requires-clause-unnamed-1-goal
+table-impl-Table-K-V-insert-filed-index-requires-clause-unnamed-1 _ known =
+    let power = known.invariant_of-self.kept.power in
+    (suc power.0, doubled known.rings-then-len-rings.result power.0 (known.rings-then-len-rings.ensures.value ∙ power.1))
+
+pub table-impl-Table-K-V-insert-bucket-at-requires : needs.table-impl-Table-K-V-insert-bucket-at-requires-goal
+table-impl-Table-K-V-insert-bucket-at-requires _ known =
+    let power = known.invariant_of-self.kept.power in
+    elim known.if-len-rings.branch [
+      | inl way ↦
+          (suc power.0,
+            ap (λ it. it.rings) way.self-index-is ∙ way.filed-index.ensures.counts.0
+              ∙ doubled way.rings-then-len-rings.result power.0 (way.rings-then-len-rings.ensures.value ∙ power.1))
+      | inr way ↦ (power.0, ap (λ it. it.rings) way.self-index-is ∙ power.1)
+    ]
+
+pub table-impl-Table-K-V-insert-invariant_of-self : needs.table-impl-Table-K-V-insert-invariant_of-self-goal
+table-impl-Table-K-V-insert-invariant_of-self g known =
+    let eq = g.K-PartialEq.eq in
+    let hash = g.K-Hash.hash in
+    let entries = known.fields_of-self.entries in
+    let order = known.fields_of-self.order in
+    let was = known.invariant_of-self.kept in
+    let new : table-Entry g.K.Value g.V.Value =
+      record { key = known.args.key; value = known.args.value; hash = known.args.hash } in
+    let based : Kept eq hash entries order known.if-len-rings.self-index =
+      elim known.if-len-rings.branch [
+        | inl way ↦
+            subst (Kept eq hash entries order) (sym way.self-index-is)
+              (record {
+                one = was.one;
+                ordered = was.ordered;
+                indexed = way.filed-index.ensures.counts.1 ∙ ap length way.deref.ensures.value;
+                power = (suc was.power.0,
+                    way.filed-index.ensures.counts.0
+                      ∙ doubled way.rings-then-len-rings.result was.power.0
+                        (way.rings-then-len-rings.ensures.value ∙ was.power.1));
+                filed = subst (λ it. AreFiled hash it way.filed-index.result) way.deref.ensures.value
+                    way.filed-index.ensures.unnamed-2;
+                apart = was.apart;
+              })
+        | inr way ↦ subst (Kept eq hash entries order) (sym way.self-index-is) was
+      ] in
+    let is_new = subst (λ it. Fails (eq new.key) it.entries) known.fields_of-self.is known.requires.is_new in
+    record {
+      kept = subst (λ it. Kept eq hash it known.borrow-push-2.new known.borrow-push.new) (sym known.push-3.ensures.value)
+          (kept_push eq hash entries order known.borrow-push-2.new known.if-len-rings.self-index known.borrow-push.new new
+            known.bucket-at.result g.K-Eq.laws based known.push-2.ensures.counts known.push.ensures.counts
+            known.push.ensures.unnamed-2 known.bucket-at.ensures.value known.requires.unnamed-1 is_new);
+    }
+
+pub table-impl-Table-K-V-insert-returns : needs.table-impl-Table-K-V-insert-returns-goal
+table-impl-Table-K-V-insert-returns g known =
+    let entries = known.fields_of-self.entries in
+    let order = known.fields_of-self.order in
+    let kept = known.invariant_of-self.kept in
+    let new : table-Entry g.K.Value g.V.Value =
+      record { key = known.args.key; value = known.args.value; hash = known.args.hash } in
+    known.end-self
+      ∙ ap (λ it. made (pairs_of it) (known.borrow-push-2.new.list 0)) known.push-3.ensures.value
+      ∙ ap (λ it. made it (known.borrow-push-2.new.list 0)) (pairs_append entries new)
+      ∙ ap (made (pairs_of entries ++ [ (known.args.key, known.args.value) ]))
+        (known.push-2.ensures.unnamed-2 0 (some_first kept.one)
+          ∙ ap (λ it. it ∷ order.list 0) (kept.ordered ∙ sym (pairs_length entries)))
+      ∙ ap (λ it. made (it.entries ++ [ (known.args.key, known.args.value) ]) (length it.entries ∷ it.recent))
+        (sym known.fields_of-self.is)
+
+-- ---- Another entry in the same place
+
+pub table-impl-Table-K-V-replace-move_to_front-requires : needs.table-impl-Table-K-V-replace-move_to_front-requires-goal
+table-impl-Table-K-V-replace-move_to_front-requires _ known =
+    let kept = known.invariant_of-self.kept in
+    (known.bucket-bucket.ensures.value.1,
+      omega only
+        (subst (λ it. known.args.at < length it.entries) known.fields_of-self.is known.requires.unnamed-1, kept.indexed,
+          pairs_length known.fields_of-self.entries))
+
+pub table-impl-Table-K-V-replace-move_to_front-2-requires
+    : needs.table-impl-Table-K-V-replace-move_to_front-2-requires-goal
+table-impl-Table-K-V-replace-move_to_front-2-requires _ known =
+    let kept = known.invariant_of-self.kept in
+    front_bounds known.fields_of-self.entries known.fields_of-self.order known.args.self.old known.args.at
+      known.fields_of-self.is kept.one kept.ordered known.requires.unnamed-1
+
+pub table-impl-Table-K-V-replace-in_bounds-value : needs.table-impl-Table-K-V-replace-in_bounds-value-goal
+table-impl-Table-K-V-replace-in_bounds-value _ known =
+    omega only
+      (ap length known.deref_mut.ensures.before, pairs_length known.fields_of-self.entries,
+        subst (λ it. known.args.at < length it.entries) known.fields_of-self.is known.requires.unnamed-1)
+
+pub table-impl-Table-K-V-replace-invariant_of-self : needs.table-impl-Table-K-V-replace-invariant_of-self-goal
+table-impl-Table-K-V-replace-invariant_of-self g known =
+    let eq = g.K-PartialEq.eq in
+    let hash = g.K-Hash.hash in
+    let entries = known.fields_of-self.entries in
+    let order = known.fields_of-self.order in
+    let at = known.args.at in
+    let new : table-Entry g.K.Value g.V.Value =
+      record { key = known.args.key; value = known.args.value; hash = known.args.hash } in
+    let inside : at < length entries =
+      omega only (pairs_length entries,
+          subst (λ it. at < length it.entries) known.fields_of-self.is known.requires.unnamed-1) in
+    let is_new = subst (λ it. Fails (eq new.key) it.entries) known.fields_of-self.is known.requires.is_new in
+    let is = sym known.deref_mut.ensures.after ∙ known.end-value
+      ∙ ap (λ it. set it at known.borrow-replace.new) known.deref_mut.ensures.before
+      ∙ ap (set entries at) known.replace-key.ensures.unnamed-2 in
+    record {
+      kept = subst (λ it. Kept eq hash it known.borrow-move_to_front-2.new known.borrow-move_to_front.new) (sym is)
+          (kept_replace eq hash entries order known.borrow-move_to_front-2.new known.fields_of-self.index
+            known.borrow-move_to_front.new new at known.bucket-bucket.result g.K-Eq.laws known.invariant_of-self.kept
+            inside known.move_to_front-2.ensures.counts known.move_to_front.ensures.counts
+            known.move_to_front.ensures.unnamed-2 known.bucket-bucket.ensures.value known.requires.hashed is_new);
+    }
+
+pub table-impl-Table-K-V-replace-returns : needs.table-impl-Table-K-V-replace-returns-goal
+table-impl-Table-K-V-replace-returns _ known =
+    let entries = known.fields_of-self.entries in
+    let there = ap (λ it. get_elem? it known.args.at) (sym known.deref_mut.ensures.before) ∙ known.element-value.is in
+    ap (λ it. get_elem? it.entries known.args.at) known.fields_of-self.is
+      ∙ pair_at entries known.args.at known.element-value.value there
+      ∙ ap (λ it. some (pair_of it)) (sym known.replace-key.ensures.value)
+
+pub table-impl-Table-K-V-replace-returns-clause-after : needs.table-impl-Table-K-V-replace-returns-clause-after-goal
+table-impl-Table-K-V-replace-returns-clause-after g known =
+    let entries = known.fields_of-self.entries in
+    let at = known.args.at in
+    let recent = known.borrow-move_to_front-2.new.list 0 in
+    let new : table-Entry g.K.Value g.V.Value =
+      record { key = known.args.key; value = known.args.value; hash = known.args.hash } in
+    let is = sym known.deref_mut.ensures.after ∙ known.end-value
+      ∙ ap (λ it. set it at known.borrow-replace.new) known.deref_mut.ensures.before
+      ∙ ap (set entries at) known.replace-key.ensures.unnamed-2 in
+    known.end-self ∙ ap (λ it. made (pairs_of it) recent) is
+      ∙ ap (λ it. made it recent) (pairs_set entries at new)
+      ∙ ap (made (set (pairs_of entries) at (known.args.key, known.args.value)))
+        (known.move_to_front-2.ensures.unnamed-2 0 (some_first known.invariant_of-self.kept.one))
+      ∙ ap (λ it. made (set it.entries at (known.args.key, known.args.value)) (at ∷ without at it.recent))
+        (sym known.fields_of-self.is)
+
+-- ---- Taking an entry out
+
+pub table-impl-Table-K-V-remove-swap_remove-requires : needs.table-impl-Table-K-V-remove-swap_remove-requires-goal
+table-impl-Table-K-V-remove-swap_remove-requires _ known =
+    omega only
+      (subst (λ it. known.args.at < length it.entries) known.fields_of-self.is known.requires,
+        known.invariant_of-self.kept.indexed, pairs_length known.fields_of-self.entries)
+
+pub table-impl-Table-K-V-remove-swap_remove-2-requires : needs.table-impl-Table-K-V-remove-swap_remove-2-requires-goal
+table-impl-Table-K-V-remove-swap_remove-2-requires _ known =
+    omega only
+      (subst (λ it. known.args.at < length it.entries) known.fields_of-self.is known.requires,
+        known.invariant_of-self.kept.ordered, pairs_length known.fields_of-self.entries)
+
+pub table-impl-Table-K-V-remove-swap_remove-key-allowed : needs.table-impl-Table-K-V-remove-swap_remove-key-allowed-goal
+table-impl-Table-K-V-remove-swap_remove-key-allowed _ known outside =
+    absurd
+      (omega only
+        (subst (λ it. known.args.at < length it.entries) known.fields_of-self.is known.requires, outside,
+          pairs_length known.fields_of-self.entries))
+
+pub table-impl-Table-K-V-remove-invariant_of-self : needs.table-impl-Table-K-V-remove-invariant_of-self-goal
+table-impl-Table-K-V-remove-invariant_of-self g known =
+    let entries = known.fields_of-self.entries in
+    let rest = known.borrow-swap_remove-3.new in
+    let at = known.args.at in
+    let kept = known.invariant_of-self.kept in
+    let inside : at < length entries =
+      omega only
+        (subst (λ it. at < length it.entries) known.fields_of-self.is known.requires, pairs_length entries) in
+    let size = known.swap_remove-key.ensures.len in
+    record {
+      kept = kept_remove g.K-PartialEq.eq g.K-Hash.hash entries rest known.fields_of-self.order
+          known.borrow-swap_remove-2.new known.fields_of-self.index known.borrow-swap_remove.new at kept inside size
+          (λ i below.
+            ap (λ it. get_elem? it i) known.swap_remove-key.ensures.rest
+              ∙ moved entries at known.swap_remove-key.result (length rest) i (sym size) inside below)
+          known.swap_remove-2.ensures.counts known.swap_remove.ensures.counts known.swap_remove.ensures.unnamed-2
+          (subst (λ it. 0 < it) (sym kept.power.1) (one-le-pow kept.power.0 2 (omega)));
+    }
+
+-- What a pair's number means, from what an entry's does.
+same_place : {K V : Type 0} (entries rest : List (table-Entry K V)) (i j : ℕ) → i < length rest
+    → get_elem? rest i ≡ get_elem? entries j → get_elem? (pairs_of rest) i ≡ get_elem? (pairs_of entries) j
+same_place entries rest i j below same =
+    let entry = has_some rest i below in
+    pair_at rest i entry.0 entry.1 ∙ sym (pair_at entries j entry.0 (sym same ∙ entry.1))
+
+pub table-impl-Table-K-V-remove-returns : needs.table-impl-Table-K-V-remove-returns-goal
+table-impl-Table-K-V-remove-returns g known =
+    let entries = known.fields_of-self.entries in
+    let rest = known.borrow-swap_remove-3.new in
+    let order = known.fields_of-self.order in
+    let other = known.borrow-swap_remove-2.new in
+    let at = known.args.at in
+    let gone = known.swap_remove-key.result in
+    let kept = known.invariant_of-self.kept in
+    let inside : at < length entries =
+      omega only
+        (subst (λ it. at < length it.entries) known.fields_of-self.is known.requires, pairs_length entries) in
+    let size = known.swap_remove-key.ensures.len in
+    let last_is : other.items ≡ length (pairs_of rest) =
+      omega only (known.swap_remove-2.ensures.counts.1, kept.ordered, size, pairs_length rest) in
+    let removes : Removes at (made (pairs_of entries) (order.list 0)) (gone.key, gone.value)
+        (made (pairs_of rest) (other.list 0)) =
+      record {
+        is = pair_at entries at gone known.swap_remove-key.ensures.value;
+        size = omega only (size, pairs_length rest, pairs_length entries);
+        entries = λ i below.
+            let low : i < length rest = omega only (below, pairs_length rest) in
+            same_place entries rest i (cond (eqb i at) (length rest) i) low
+              (ap (λ it. get_elem? it i) known.swap_remove-key.ensures.rest
+                ∙ moved entries at gone (length rest) i (sym size) inside low)
+              ∙ ap (λ last. get_elem? (pairs_of entries) (cond (eqb i at) last i)) (sym (pairs_length rest));
+        recent = known.swap_remove-2.ensures.unnamed-2 0 (some_first kept.one)
+            ∙ ap (λ last. renamed last at (without at (order.list 0))) last_is;
+      } in
+    subst (λ it. Removes at it (gone.key, gone.value) known.args.self.new) (sym known.fields_of-self.is)
+      (subst (Removes at (made (pairs_of entries) (order.list 0)) (gone.key, gone.value)) (sym known.end-self) removes)
+
+-- ---- Filing all entries
+
+pub table-filed-loop-count-preserved : needs.table-filed-loop-count-preserved-goal
+table-filed-loop-count-preserved g known =
+    let was = known.loop-count.invariant in
+    let entries = known.args.entries.now in
+    let count = known.loop-count.count in
+    let entry = known.element-entries.value in
+    let up = known.count.is in
+    let below : count < length entries = at_bound entries count known.element-entries.is in
+    let taken : take known.count.result entries ≡ take count entries ++ [ entry ] =
+      ap (λ n. take n entries) up ∙ take_next entries count known.element-entries.is in
+    (known.push.ensures.counts.0 ∙ was.0, omega only (known.push.ensures.counts.1, was.1, up), omega only (below, up),
+      subst (λ it. AreFiled g.K-Hash.hash it known.borrow-push.new) (sym taken)
+        (filed_push g.K-PartialEq.eq g.K-Hash.hash (take count entries) entry known.loop-count.index known.borrow-push.new
+          known.bucket-at.result was.3 (omega only (was.1, below, length-take count entries)) known.push.ensures.counts.0
+          known.push.ensures.unnamed-2 known.bucket-at.ensures.value.0 known.bucket-at.ensures.value.1
+          (known.requires.hashed count entry known.element-entries.is)))
+
+pub table-filed-returns-clause-unnamed-2 : needs.table-filed-returns-clause-unnamed-2-goal
+table-filed-returns-clause-unnamed-2 g known =
+    let was = known.loop-count.invariant in
+    let entries = known.args.entries.now in
+    let all : known.loop-count.count ≡ length entries =
+      omega only (was.2, known.loop-count-test.is, known.len.ensures.value) in
+    subst (λ it. AreFiled g.K-Hash.hash it known.loop-count.index)
+      (ap (λ n. take n entries) all ∙ take-length entries)
+      was.3
+
+-- ---- Finding an entry
+
+pub table-impl-Table-K-V-find-bucket-requires : needs.table-impl-Table-K-V-find-bucket-requires-goal
+table-impl-Table-K-V-find-bucket-requires _ known = known.invariant_of-self.kept.power
+
+pub table-impl-Table-K-V-find-first-at-requires : needs.table-impl-Table-K-V-find-first-at-requires-goal
+table-impl-Table-K-V-find-first-at-requires _ known = known.bucket.ensures.value.1
+
+pub table-impl-Table-K-V-find-search-init : needs.table-impl-Table-K-V-find-search-init-goal
+table-impl-Table-K-V-find-search-init g known =
+    let index = known.fields_of-self.index in
+    walk_starts (against g.Q-PartialEq.eq g.K-Borrow.borrowed known.args.key) known.fields_of-self.entries
+      (index.list (known.args.hash % index.rings)) known.first-at.result
+      (known.first-at.ensures.value ∙ ap (λ ring. first (index.list ring)) known.bucket.ensures.value.0)
+
+-- The walk stays in its bucket.
+walked : (index : Rings) (ring item : ℕ) (seen rest : List ℕ) → Listed index → ring < index.rings
+    → index.list ring ≡ seen ++ item ∷ rest → item < index.items
+walked index ring item seen rest listed small splits =
+    listed.inside ring small item (ap (has item) splits ∙ has_append seen (item ∷ rest) item ∙ go (has item seen))
+  where
+    go : (b : Bool) → (b || has item (item ∷ rest)) ≡ true
+    go true = refl
+    go false = grind
+
+bucket_small : (rings k hash : ℕ) → rings ≡ 2 ^ k → hash % rings < rings
+bucket_small rings k hash is = mod-lt hash (subst (λ it. 0 < it) (sym is) (one-le-pow k 2 (omega)))
+
+pub table-impl-Table-K-V-find-in_bounds-value : needs.table-impl-Table-K-V-find-in_bounds-value-goal
+table-impl-Table-K-V-find-in_bounds-value g known =
+    let index = known.fields_of-self.index in
+    let entries = known.fields_of-self.entries in
+    let kept = known.invariant_of-self.kept in
+    let ring = known.args.hash % index.rings in
+    let test = against g.Q-PartialEq.eq g.K-Borrow.borrowed known.args.key in
+    let walk = walk_at test entries (index.list ring) known.in-Some.field-0
+      (subst (Walks test entries (index.list ring)) known.in-Some.is known.search.invariant) in
+    let low = walked index ring known.in-Some.field-0 walk.0 walk.1 known.laws.ensures.value
+      (bucket_small index.rings kept.power.0 known.args.hash kept.power.1) walk.2 in
+    omega only (low, kept.indexed, ap length known.deref-entry.ensures.value)
+
+pub table-impl-Table-K-V-find-after-at-requires : needs.table-impl-Table-K-V-find-after-at-requires-goal
+table-impl-Table-K-V-find-after-at-requires g known =
+    let index = known.fields_of-self.index in
+    let entries = known.fields_of-self.entries in
+    let kept = known.invariant_of-self.kept in
+    let ring = known.args.hash % index.rings in
+    let test = against g.Q-PartialEq.eq g.K-Borrow.borrowed known.args.key in
+    let walk = walk_at test entries (index.list ring) known.in-Some.field-0
+      (subst (Walks test entries (index.list ring)) known.in-Some.is known.search.invariant) in
+    walked index ring known.in-Some.field-0 walk.0 walk.1 known.laws.ensures.value
+      (bucket_small index.rings kept.power.0 known.args.hash kept.power.1) walk.2
+
+pub table-impl-Table-K-V-find-returns-then-eq_at : needs.table-impl-Table-K-V-find-returns-then-eq_at-goal
+table-impl-Table-K-V-find-returns-then-eq_at g known =
+    let entries = known.fields_of-self.entries in
+    let key = known.args.key in
+    let eq = g.Q-PartialEq.eq in
+    let borrowed = g.K-Borrow.borrowed in
+    let at = known.in-Some.field-0 in
+    let entry = known.element-value.value in
+    let there = ap (λ it. get_elem? it at) (sym known.deref-entry.ensures.value) ∙ known.element-value.is in
+    subst (λ it. Finds (against eq borrowed key) it.entries (some at)) (sym known.fields_of-self.is)
+      (one_found g.K-PartialEq.eq g.K-Hash.hash eq g.Q-Hash.hash borrowed key entries known.fields_of-self.index
+        known.invariant_of-self.kept.apart g.Q-Eq.laws g.K-HashKey.keeps_eq at entry (at_bound entries at there) there
+        (ap (eq key) (sym known.borrow.ensures.value) ∙ sym known.eq_at.ensures.value ∙ known.if-eq_at.is))
+
+pub table-impl-Table-K-V-find-search-preserved : needs.table-impl-Table-K-V-find-search-preserved-goal
+table-impl-Table-K-V-find-search-preserved g known =
+    let index = known.fields_of-self.index in
+    let entries = known.fields_of-self.entries in
+    let kept = known.invariant_of-self.kept in
+    let key = known.args.key in
+    let eq = g.Q-PartialEq.eq in
+    let borrowed = g.K-Borrow.borrowed in
+    let ring = known.args.hash % index.rings in
+    let test = against eq borrowed key in
+    let at = known.in-Some.field-0 in
+    let entry = known.element-value.value in
+    let there = ap (λ it. get_elem? it at) (sym known.deref-entry.ensures.value) ∙ known.element-value.is in
+    let walk = walk_at test entries (index.list ring) at
+      (subst (Walks test entries (index.list ring)) known.in-Some.is known.search.invariant) in
+    let small = bucket_small index.rings kept.power.0 known.args.hash kept.power.1 in
+    let fails : test entry.key ≡ false =
+      elim known.not-then-hash-hash.branch [
+        | inl way ↦
+            other_hash g.K-PartialEq.eq g.K-Hash.hash eq g.Q-Hash.hash borrowed key entries index g.Q-Hash.respects_eq
+              g.K-HashKey.keeps_hash known.args.hash known.requires entry (kept.filed at entry there).0
+              way.if-hash-hash.is
+        | inr way ↦ ap (eq key) (sym way.borrow.ensures.value) ∙ sym way.eq_at.ensures.value ∙ way.if-eq_at.is
+      ] in
+    walk_goes_on test entries (index.list ring) at entry walk.0 walk.1 known.after-at.result walk.2 walk.3 there fails
+      (known.after-at.ensures.value ring small walk.0 walk.1 walk.2)
+
+pub table-impl-Table-K-V-find-search-smaller : needs.table-impl-Table-K-V-find-search-smaller-goal
+table-impl-Table-K-V-find-search-smaller g known =
+    let index = known.fields_of-self.index in
+    let entries = known.fields_of-self.entries in
+    let kept = known.invariant_of-self.kept in
+    let ring = known.args.hash % index.rings in
+    let test = against g.Q-PartialEq.eq g.K-Borrow.borrowed known.args.key in
+    let at = known.in-Some.field-0 in
+    let walk = walk_at test entries (index.list ring) at
+      (subst (Walks test entries (index.list ring)) known.in-Some.is known.search.invariant) in
+    let small = bucket_small index.rings kept.power.0 known.args.hash kept.power.1 in
+    let next_is = known.after-at.ensures.value ring small walk.0 walk.1 walk.2 in
+    subst (λ next. left_from (index.list ring) next < left_from (index.list ring) known.search.at) (sym next_is)
+      (subst (λ now. left_from (index.list ring) (first walk.1) < left_from (index.list ring) now) (sym known.in-Some.is)
+        (fewer_left (index.list ring) walk.0 at walk.1 (known.laws.ensures.value.distinct ring small) walk.2))
+
+pub table-impl-Table-K-V-find-returns : needs.table-impl-Table-K-V-find-returns-goal
+table-impl-Table-K-V-find-returns g known =
+    let index = known.fields_of-self.index in
+    let entries = known.fields_of-self.entries in
+    let key = known.args.key in
+    let eq = g.Q-PartialEq.eq in
+    let borrowed = g.K-Borrow.borrowed in
+    let test = against eq borrowed key in
+    subst (λ it. Finds test it.entries none) (sym known.fields_of-self.is)
+      (nothing_found g.K-PartialEq.eq g.K-Hash.hash eq g.Q-Hash.hash borrowed key entries index
+        known.invariant_of-self.kept.filed g.Q-Hash.respects_eq g.K-HashKey.keeps_hash known.args.hash known.requires
+        (subst (Walks test entries (index.list (known.args.hash % index.rings))) known.in-None.is
+          known.search.invariant))

@@ -1,0 +1,20 @@
+-- Copyright 2026 The lru-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Cache
+pub mod Iterating
+pub mod Iterators
+pub mod Links
+pub mod Moves
+pub mod Numbers
+pub mod Pairs
+pub mod Paths
+pub mod Picks
+pub mod Ring
+pub mod Search
+pub mod Tables
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic

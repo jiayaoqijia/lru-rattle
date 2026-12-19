@@ -1,0 +1,562 @@
+-- Copyright 2026 The lru-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What taking a link out, putting one in, and moving one does to the lists of the rings.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use same_or_not
+from Rattle.lru.crate.proofs.Numbers use
+    backed_at, backed_other, distinct_append, distinct_renamed, distinct_without, few, fronted_at,
+    fronted_other, has_append, has_renamed, has_without, renamed_absent, without_other, without_same
+from Rattle.lru.specs use
+    Distinct, Holds, Inserts, Path, Relocates, Ringed, Unlinks, backed, fronted, has, list_of, next,
+    prev, rename, renamed, walk, without
+from Rattle.lru.types use rings-Link
+from native.Bool use eqb
+from native.List use length
+from std.Bool use cond, false, not, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ (rings : ℕ) where
+  -- What an item's links lead to.
+  pub record Inner (links : List rings-Link) (item : ℕ) : Type 0 where
+    pub back : next links (prev links (rings + item)) ≡ rings + item
+    pub forth : prev links (next links (rings + item)) ≡ rings + item
+    pub next_inside : next links (rings + item) < length links
+    pub prev_inside : prev links (rings + item) < length links
+    pub next_apart : next links (rings + item) ≢ rings + item
+    pub prev_apart : prev links (rings + item) ≢ rings + item
+
+  pub inner : (links : List rings-Link) (x : ℕ) (list : List ℕ) (ring item : ℕ)
+      → ring < rings → ring < length links → x < length links → x ≢ rings + item
+      → ((i : ℕ) → has i list ≡ true → rings + i < length links)
+      → Distinct list → Path rings links x list ring → has item list ≡ true → Inner links item
+  inner _ _ [] _ _ _ _ _ _ _ _ _ found = absurd (grind)
+  inner links x (y ∷ rest) ring item ring_small ring_inside x_inside x_apart inside (apart, more) (ahead, behind, path)
+      found =
+      elim (same_or_not y item) [
+        | inl same ↦ here rest (ap (λ i. rings + i) same) path (λ i it. inside i (grind only (it))) (grind only (same, apart))
+        | inr other ↦
+            inner links (rings + y) rest ring item ring_small ring_inside (inside y (grind)) (omega (other))
+              (λ i it. inside i (grind only (it))) more path (grind only (found, other))
+      ]
+    where
+      here : (rest : List ℕ) → rings + y ≡ rings + item → Path rings links (rings + y) rest ring
+          → ((i : ℕ) → has i rest ≡ true → rings + i < length links) → has item rest ≡ false
+          → Inner links item
+      here [] at (last, first) _ _ = record {
+        back = grind_qf only (at, ahead, behind);
+        forth = grind_qf only (at, last, first);
+        next_inside = grind_qf only (at, last, ring_inside);
+        prev_inside = grind_qf only (at, behind, x_inside);
+        next_apart = λ e. omega only (ring_small, sym last ∙ ap (next links) at ∙ e);
+        prev_apart = λ e. x_apart (sym behind ∙ ap (prev links) at ∙ e);
+      }
+      here (z ∷ _) at (after, before, _) inside absent = record {
+        back = grind_qf only (at, ahead, behind);
+        forth = grind_qf only (at, after, before);
+        next_inside = grind_qf only (at, after, inside z (grind));
+        prev_inside = grind_qf only (at, behind, x_inside);
+        next_apart = λ e.
+            let same : rings + z ≡ rings + item = sym after ∙ ap (next links) at ∙ e in
+            let same : z ≡ item = omega only (same) in grind only (same, absent);
+        prev_apart = λ e. x_apart (sym behind ∙ ap (prev links) at ∙ e);
+      }
+
+  -- ---- A path is what a walk finds
+
+  pub walked : (fuel : ℕ) (links : List rings-Link) (x : ℕ) (list : List ℕ) (ring : ℕ)
+      → ring < rings → length list ≤ fuel → Path rings links x list ring
+      → walk fuel rings links (next links x) ≡ list
+  walked zero _ _ [] _ _ _ _ = refl
+  walked zero _ _ (_ ∷ _) _ _ short _ = absurd (omega)
+  walked (suc fuel) links x [] ring small _ (last, _) = grind only (small, last)
+  walked (suc fuel) links x (y ∷ rest) ring small short (ahead, _, path) =
+      grind only (ahead, walked fuel links (rings + y) rest ring small (omega only (short)) path)
+
+  pub listed : (free : ℕ) (links : List rings-Link) (lists : ℕ → List ℕ)
+      → Holds free rings links lists
+      → (ring : ℕ) → ring < rings → list_of rings links ring ≡ lists ring
+  listed free links lists holds ring small =
+      walked (length links) links ring (lists ring) ring small
+        (few (length links) (lists ring) (holds.distinct ring small)
+          λ i found. omega only (holds.inside ring small i found))
+        (holds.paths ring small)
+
+  pub same_lists : (free : ℕ) (links : List rings-Link) (one other : ℕ → List ℕ)
+      → ((ring : ℕ) → ring < rings → one ring ≡ other ring)
+      → Holds free rings links one → Holds free rings links other
+  same_lists free links one other same holds = record {
+    paths = λ ring small. subst (λ it. Path rings links ring it ring) (same ring small) (holds.paths ring small);
+    distinct = λ ring small. subst Distinct (same ring small) (holds.distinct ring small);
+    inside = λ ring small item found.
+        holds.inside ring small item (ap (has item) (same ring small) ∙ found);
+    covers = λ item inside other.
+        let it = holds.covers item inside other in
+        (it.0, it.1, ap (has item) (sym (same it.0 it.1)) ∙ it.2);
+    ends = holds.ends;
+  }
+
+  -- If every item is in a list, the links are those of these rings.
+  pub ringed : (free : ℕ) (links : List rings-Link) (lists : ℕ → List ℕ)
+      → ((item : ℕ) → rings + item < length links → item ≢ free)
+      → Holds free rings links lists
+      → Ringed rings links
+  ringed free links lists all holds =
+      let same = same_lists free links lists (list_of rings links)
+        (λ ring small. sym (listed free links lists holds ring small)) holds in
+      record {
+        paths = same.paths;
+        distinct = same.distinct;
+        inside = same.inside;
+        covers = λ item inside _. same.covers item inside (all item inside);
+        ends = same.ends;
+      }
+
+  pub covered : (free : ℕ) (links : List rings-Link) (lists : ℕ → List ℕ)
+      → Holds free rings links lists
+      → (item : ℕ) → rings + item < length links → item ≢ free
+      → Inner links item
+  covered free links lists holds item inside other =
+      let at = holds.covers item inside other in
+      inner links at.0 (lists at.0) at.0 item at.1 (holds.ends at.0 at.1) (holds.ends at.0 at.1) (omega only (at.1))
+        (holds.inside at.0 at.1) (holds.distinct at.0 at.1) (holds.paths at.0 at.1) at.2
+
+  -- ---- Taking a link out
+
+  pass_by : (old new : List rings-Link) (x y : ℕ) (rest : List ℕ) (ring item : ℕ)
+      → ring < rings → x ≢ rings + item → y ≢ item
+      → Inner old item → Unlinks (rings + item) old new
+      → next old x ≡ rings + y → prev old (rings + y) ≡ x
+      → Path rings new (rings + y) (without item rest) ring → Path rings new x (without item (y ∷ rest)) ring
+  pass_by old new x y rest ring item small apart other its is ahead behind path =
+      let not_before : x ≢ prev old (rings + item) =
+        λ e. other (omega only (sym ahead ∙ ap (next old) e ∙ its.back)) in
+      let not_after : rings + y ≢ next old (rings + item) =
+        λ e. apart (sym behind ∙ ap (prev old) e ∙ its.forth) in
+      subst (λ it. Path rings new x it ring) (without_other item y rest other)
+        (grind_qf only ((is x).0, not_before, ahead), grind_qf only ((is (rings + y)).1, not_after, behind), path)
+
+  pub unlinked_path : (old new : List rings-Link) (x : ℕ) (list : List ℕ) (ring item : ℕ)
+      → ring < rings → x ≢ rings + item → Distinct list
+      → Inner old item → Unlinks (rings + item) old new
+      → Path rings old x list ring → Path rings new x (without item list) ring
+  unlinked_path old new x [] ring item small apart _ its is (last, first) =
+      let not_before : x ≢ prev old (rings + item) =
+        λ e. omega only (small, sym last ∙ ap (next old) e ∙ its.back) in
+      let not_after : ring ≢ next old (rings + item) =
+        λ e. apart (sym first ∙ ap (prev old) e ∙ its.forth) in
+      (grind_qf only ((is x).0, not_before, last), grind_qf only ((is ring).1, not_after, first))
+  unlinked_path old new x (y ∷ []) ring item small apart (absent, more) its is (ahead, behind, (last, first)) =
+      elim (same_or_not y item) [
+        | inl same ↦
+            let at : rings + y ≡ rings + item = ap (λ i. rings + i) same in
+            subst (λ it. Path rings new x it ring) (without_same item y [] same)
+              (grind_qf only ((is x).0, at, behind, last), grind_qf only ((is ring).1, at, behind, last))
+        | inr other ↦
+            pass_by old new x y [] ring item small apart other its is ahead behind
+              (unlinked_path old new (rings + y) [] ring item small (λ e. other (omega only (e))) tt its is (last, first))
+      ]
+  unlinked_path old new x (y ∷ z ∷ rest) ring item small apart (absent, more) its is (ahead, behind, (after, before, path)) =
+      elim (same_or_not y item) [
+        | inl same ↦
+            let at : rings + y ≡ rings + item = ap (λ i. rings + i) same in
+            let other : z ≢ item = λ e. grind only (e, same, absent) in
+            subst (λ it. Path rings new x it ring) (without_other item z rest other ∙ without_same item y (z ∷ rest) same)
+              (grind_qf only ((is x).0, at, behind, after), grind_qf only ((is (rings + z)).1, at, behind, after),
+                unlinked_path old new (rings + z) rest ring item small (λ e. other (omega only (e))) more.1 its is path)
+        | inr other ↦
+            pass_by old new x y (z ∷ rest) ring item small apart other its is ahead behind
+              (unlinked_path old new (rings + y) (z ∷ rest) ring item small (λ e. other (omega only (e))) more its is
+                (after, before, path))
+      ]
+
+  pub unlinked : (free : ℕ) (old new : List rings-Link) (lists : ℕ → List ℕ) (item : ℕ)
+      → length new ≡ length old → ((i : ℕ) → rings + i < length old → i ≢ free)
+      → Holds free rings old lists → rings + item < length old
+      → Unlinks (rings + item) old new → Holds item rings new (λ ring. without item (lists ring))
+  unlinked free old new lists item size all holds inside is =
+      let its = covered free old lists holds item inside (all item inside) in
+      record {
+        paths = λ ring small.
+            unlinked_path old new ring (lists ring) ring item small (omega only (small)) (holds.distinct ring small) its is
+              (holds.paths ring small);
+        distinct = λ ring small. distinct_without item (lists ring) (holds.distinct ring small);
+        inside = λ ring small i found.
+            let there : has i (lists ring) ≡ true = grind_qf only (has_without item (lists ring) i, found) in
+            omega only (size, holds.inside ring small i there);
+        covers = λ i here other.
+            let here : rings + i < length old = omega only (size, here) in
+            let it = holds.covers i here (all i here) in
+            (it.0, it.1, grind only (has_without item (lists it.0) i, it.2, other));
+        ends = λ ring small. omega only (size, holds.ends ring small);
+      }
+
+  -- ---- Putting a link in
+
+  mod _ (old new : List rings-Link) (item : ℕ) where
+    -- At the start of a ring, which no other path goes through.
+    front_others : (from x : ℕ) (list : List ℕ) (ring : ℕ) → from < rings → ring < rings
+        → x ≢ from → x ≢ rings + item → has item list ≡ false
+        → prev old (next old from) ≡ from → Inserts from (rings + item) old new
+        → Path rings old x list ring → Path rings new x list ring
+    front_others from x [] ring _ small other apart _ leads is (last, first) =
+        let not_next : ring ≢ next old from = λ e. other (sym first ∙ ap (prev old) e ∙ leads) in
+        let not_at : ring ≢ rings + item = omega only (small) in
+        (grind_qf only ((is x).0, other, apart, last), grind_qf only ((is ring).1, not_next, not_at, first))
+    front_others from x (y ∷ rest) ring start small other apart absent leads is (ahead, behind, path) =
+        let y_other : y ≢ item = grind only (absent) in
+        let not_next : rings + y ≢ next old from = λ e. other (sym behind ∙ ap (prev old) e ∙ leads) in
+        let not_at : rings + y ≢ rings + item = omega only (y_other) in
+        (grind_qf only ((is x).0, other, apart, ahead), grind_qf only ((is (rings + y)).1, not_next, not_at, behind),
+          front_others from (rings + y) rest ring start small (omega only (start)) not_at (grind only (absent)) leads is
+            path)
+
+    front_own : (list : List ℕ) (ring : ℕ) → ring < rings → has item list ≡ false
+        → next old ring ≢ rings + item → Inserts ring (rings + item) old new
+        → Path rings old ring list ring → Path rings new ring (item ∷ list) ring
+    front_own [] ring small _ apart is (last, first) =
+        let not_at : ring ≢ rings + item = omega only (small) in
+        (grind_qf only ((is ring).0), grind_qf only ((is (rings + item)).1, apart),
+          (grind_qf only ((is (rings + item)).0, not_at, last), grind_qf only ((is ring).1, last)))
+    front_own (y ∷ rest) ring small absent apart is (ahead, behind, path) =
+        let not_at : ring ≢ rings + item = omega only (small) in
+        let y_other : y ≢ item = grind only (absent) in
+        (grind_qf only ((is ring).0), grind_qf only ((is (rings + item)).1, apart),
+          (grind_qf only ((is (rings + item)).0, not_at, ahead), grind_qf only ((is (rings + y)).1, ahead),
+            front_others ring (rings + y) rest ring small small (omega only (small)) (omega only (y_other))
+              (grind only (absent)) (ap (prev old) ahead ∙ behind) is path))
+
+    -- After the last item of a ring, whose link leads to that ring's end.
+    back_others : (place to x : ℕ) (list : List ℕ) (ring : ℕ) → to < rings → ring < rings
+        → ring ≢ to → x ≢ rings + item → has item list ≡ false
+        → next old place ≡ to → Inserts place (rings + item) old new
+        → Path rings old x list ring → Path rings new x list ring
+    back_others place to x [] ring _ small other apart _ leads is (last, first) =
+        let not_place : x ≢ place = λ e. other (sym last ∙ ap (next old) e ∙ leads) in
+        let not_next : ring ≢ next old place = λ e. other (e ∙ leads) in
+        let not_at : ring ≢ rings + item = omega only (small) in
+        (grind_qf only ((is x).0, not_place, apart, last), grind_qf only ((is ring).1, not_next, not_at, first))
+    back_others place to x (y ∷ rest) ring end small other apart absent leads is (ahead, behind, path) =
+        let y_other : y ≢ item = grind only (absent) in
+        let not_place : x ≢ place = λ e. omega only (end, sym ahead ∙ ap (next old) e ∙ leads) in
+        let not_next : rings + y ≢ next old place = λ e. omega only (end, e ∙ leads) in
+        let not_at : rings + y ≢ rings + item = omega only (y_other) in
+        (grind_qf only ((is x).0, not_place, apart, ahead), grind_qf only ((is (rings + y)).1, not_next, not_at, behind),
+          back_others place to (rings + y) rest ring end small other not_at (grind only (absent)) leads is path)
+
+    back_own : (x : ℕ) (list : List ℕ) (ring : ℕ) → ring < rings → x ≢ rings + item → has item list ≡ false
+        → next old (prev old ring) ≡ ring → Inserts (prev old ring) (rings + item) old new
+        → Path rings old x list ring → Path rings new x (list ++ [ item ]) ring
+    back_own x [] ring small apart _ leads is (last, first) =
+        let not_at : ring ≢ rings + item = omega only (small) in
+        (grind_qf only ((is x).0, first), grind_qf only ((is (rings + item)).1, leads, not_at, first),
+          (grind_qf only ((is (rings + item)).0, leads, first, apart), grind_qf only ((is ring).1, leads)))
+    back_own x (y ∷ rest) ring small apart absent leads is (ahead, behind, path) =
+        let y_other : y ≢ item = grind only (absent) in
+        let not_place : x ≢ prev old ring = λ e. omega only (small, sym ahead ∙ ap (next old) e ∙ leads) in
+        let not_next : rings + y ≢ next old (prev old ring) = λ e. omega only (small, e ∙ leads) in
+        let not_at : rings + y ≢ rings + item = omega only (y_other) in
+        (grind_qf only ((is x).0, not_place, apart, ahead), grind_qf only ((is (rings + y)).1, not_next, not_at, behind),
+          back_own (rings + y) rest ring small not_at (grind only (absent)) leads is path)
+
+  -- What a ring's own link leads to.
+  pub front_leads : (links : List rings-Link) (list : List ℕ) (ring : ℕ) → Path rings links ring list ring
+      → prev links (next links ring) ≡ ring
+  front_leads links [] ring (last, first) = ap (prev links) last ∙ first
+  front_leads links (y ∷ _) ring (ahead, behind, _) = ap (prev links) ahead ∙ behind
+
+  pub back_leads : (links : List rings-Link) (x : ℕ) (list : List ℕ) (ring : ℕ) → Path rings links x list ring
+      → next links (prev links ring) ≡ ring
+  back_leads links x [] ring (last, first) = ap (next links) first ∙ last
+  back_leads links x (y ∷ rest) ring (_, _, path) = back_leads links (rings + y) rest ring path
+
+  pub front_inside : (links : List rings-Link) (list : List ℕ) (ring : ℕ) → ring < length links
+      → ((i : ℕ) → has i list ≡ true → rings + i < length links)
+      → Path rings links ring list ring → next links ring < length links
+  front_inside links [] ring inside _ (last, _) = grind_qf only (last, inside)
+  front_inside links (y ∷ _) ring _ inside (ahead, _, _) = grind_qf only (ahead, inside y (grind))
+
+  pub back_inside : (links : List rings-Link) (x : ℕ) (list : List ℕ) (ring : ℕ) → x < length links
+      → ((i : ℕ) → has i list ≡ true → rings + i < length links)
+      → Path rings links x list ring → prev links ring < length links
+  back_inside links x [] ring inside _ (_, first) = grind_qf only (first, inside)
+  back_inside links x (y ∷ rest) ring _ inside (_, _, path) =
+      back_inside links (rings + y) rest ring (inside y (grind)) (λ i found. inside i (grind only (found))) path
+
+  -- The neighbour of an end is no item that the list doesn't have.
+  pub front_other : (links : List rings-Link) (list : List ℕ) (ring item : ℕ) → ring < rings → has item list ≡ false
+      → Path rings links ring list ring → next links ring ≢ rings + item
+  front_other links [] ring item small _ (last, _) e = omega only (small, sym last ∙ e)
+  front_other links (y ∷ _) ring item _ absent (ahead, _, _) e =
+      let same : rings + y ≡ rings + item = sym ahead ∙ e in
+      let same : y ≡ item = omega only (same) in grind only (same, absent)
+
+  pub back_other : (links : List rings-Link) (x : ℕ) (list : List ℕ) (ring item : ℕ) → x ≢ rings + item
+      → has item list ≡ false → Path rings links x list ring → prev links ring ≢ rings + item
+  back_other links x [] ring item other _ (_, first) e = other (sym first ∙ e)
+  back_other links x (y ∷ rest) ring item _ absent (_, _, path) e =
+      let y_other : y ≢ item = grind only (absent) in
+      back_other links (rings + y) rest ring item (omega only (y_other)) (grind only (absent)) path e
+
+  mod _ (old new : List rings-Link) (lists : ℕ → List ℕ) (at item : ℕ) (size : length new ≡ length old)
+      (small : at < rings) (inside : rings + item < length old)
+      (absent : (ring : ℕ) → ring < rings → has item (lists ring) ≡ false) (holds : Holds item rings old lists)
+      where
+    pub put_front : Inserts at (rings + item) old new → Holds (length old) rings new (fronted at item lists)
+    put_front is = record {
+      paths = λ ring ring_small.
+          elim (same_or_not ring at) [
+            | inl same ↦
+                subst (λ it. Path rings new it (fronted at item lists it) it) (sym same)
+                  (subst (λ it. Path rings new at it at) (fronted_at at item lists at refl)
+                    (front_own old new item (lists at) at small (absent at small)
+                      (front_other old (lists at) at item small (absent at small) (holds.paths at small)) is
+                      (holds.paths at small)))
+            | inr other ↦
+                subst (λ it. Path rings new ring it ring) (fronted_other at item lists ring other)
+                  (front_others old new item at ring (lists ring) ring small ring_small other (omega only (ring_small))
+                    (absent ring ring_small) (front_leads old (lists at) at (holds.paths at small)) is
+                    (holds.paths ring ring_small))
+          ];
+      distinct = λ ring ring_small.
+          elim (same_or_not ring at) [
+            | inl same ↦
+                subst Distinct (fronted_at at item lists ring same)
+                  (absent ring ring_small, holds.distinct ring ring_small)
+            | inr other ↦ subst Distinct (fronted_other at item lists ring other) (holds.distinct ring ring_small)
+          ];
+      inside = λ ring ring_small i found.
+          elim (same_or_not i item) [
+            | inl same ↦ omega only (same, size, inside)
+            | inr other ↦
+                let there : has i (lists ring) ≡ true = grind only (found, other) in
+                omega only (size, holds.inside ring ring_small i there)
+          ];
+      covers = λ i here _.
+          elim (same_or_not i item) [
+            | inl same ↦ (at, small, grind only (same))
+            | inr other ↦
+                let it = holds.covers i (omega only (size, here)) other in (it.0, it.1, grind only (it.2))
+          ];
+      ends = λ ring ring_small. omega only (size, holds.ends ring ring_small);
+    }
+
+    pub put_back : Inserts (prev old at) (rings + item) old new → Holds (length old) rings new (backed at item lists)
+    put_back is =
+        let leads = back_leads old at (lists at) at (holds.paths at small) in
+        record {
+          paths = λ ring ring_small.
+              elim (same_or_not ring at) [
+                | inl same ↦
+                    subst (λ it. Path rings new it (backed at item lists it) it) (sym same)
+                      (subst (λ it. Path rings new at it at) (backed_at at item lists at refl)
+                        (back_own old new item at (lists at) at small (omega only (small)) (absent at small) leads is
+                          (holds.paths at small)))
+                | inr other ↦
+                    subst (λ it. Path rings new ring it ring) (backed_other at item lists ring other)
+                      (back_others old new item (prev old at) at ring (lists ring) ring small ring_small other
+                        (omega only (ring_small)) (absent ring ring_small) leads is (holds.paths ring ring_small))
+              ];
+          distinct = λ ring ring_small.
+              elim (same_or_not ring at) [
+                | inl same ↦
+                    subst Distinct (backed_at at item lists ring same)
+                      (distinct_append (lists ring) item (holds.distinct ring ring_small) (absent ring ring_small))
+                | inr other ↦ subst Distinct (backed_other at item lists ring other) (holds.distinct ring ring_small)
+              ];
+          inside = λ ring ring_small i found.
+              elim (same_or_not i item) [
+                | inl same ↦ omega only (same, size, inside)
+                | inr other ↦
+                    let there : has i (lists ring) ≡ true =
+                      grind only (found, other, has_append (lists ring) [ item ] i) in
+                    omega only (size, holds.inside ring ring_small i there)
+              ];
+          covers = λ i here _.
+              elim (same_or_not i item) [
+                | inl same ↦ (at, small, grind only (same, has_append (lists at) [ item ] i))
+                | inr other ↦
+                    let it = holds.covers i (omega only (size, here)) other in
+                    (it.0, it.1, grind only (it.2, has_append (lists it.0) [ item ] i))
+              ];
+          ends = λ ring ring_small. omega only (size, holds.ends ring ring_small);
+        }
+
+  -- ---- Moving the last item's link to a free place
+
+  mod _ (old new : List rings-Link) (last item : ℕ) where
+    abbrev moved : ℕ → ℕ
+    moved x = cond (eqb x (rings + last)) (rings + item) x
+
+    moved_item : (y : ℕ) → moved (rings + y) ≡ rings + rename last item y
+    moved_item y =
+        elim (same_or_not y last) [
+          | inl same ↦ grind only (same)
+          | inr other ↦
+              let apart : rings + y ≢ rings + last = λ e. other (omega only (e)) in grind only (other, apart)
+        ]
+
+    -- One link of a path, from `x` to `y`, neither of which is the free place.
+    moved_link : (x y : ℕ) → last ≢ item → x ≢ rings + item → y ≢ rings + item
+        → Inner old last → Relocates (rings + last) (rings + item) old new
+        → next old x ≡ y → prev old y ≡ x
+        → (next new (moved x) ≡ moved y) × (prev new (moved y) ≡ moved x)
+    moved_link x y differs x_apart y_apart its is ahead behind =
+        let apart : rings + last ≢ rings + item = λ e. differs (omega only (e)) in
+        (elim (same_or_not x (rings + last)) [
+          | inl from ↦
+              let on : next old (rings + last) ≡ y = ap (next old) (sym from) ∙ ahead in
+              let y_other : y ≢ rings + last = λ e. its.next_apart (on ∙ e) in
+              grind_qf only ((is (rings + item)).0, from, on, y_other)
+          | inr x_other ↦
+              elim (same_or_not x (prev old (rings + last))) [
+                | inl before ↦
+                    let to : y ≡ rings + last = sym ahead ∙ ap (next old) before ∙ its.back in
+                    grind_qf only ((is x).0, x_other, x_apart, before, to)
+                | inr not_before ↦
+                    let y_other : y ≢ rings + last = λ e. not_before (sym behind ∙ ap (prev old) e) in
+                    grind_qf only ((is x).0, x_other, x_apart, not_before, y_other, ahead)
+              ]
+        ], elim (same_or_not y (rings + last)) [
+          | inl from ↦
+              let on : prev old (rings + last) ≡ x = ap (prev old) (sym from) ∙ behind in
+              let x_other : x ≢ rings + last = λ e. its.prev_apart (on ∙ e) in
+              grind_qf only ((is (rings + item)).1, from, on, x_other)
+          | inr y_other ↦
+              elim (same_or_not y (next old (rings + last))) [
+                | inl after ↦
+                    let to : x ≡ rings + last = sym behind ∙ ap (prev old) after ∙ its.forth in
+                    grind_qf only ((is y).1, y_other, y_apart, after, to)
+                | inr not_after ↦
+                    let x_other : x ≢ rings + last = λ e. not_after (sym ahead ∙ ap (next old) e) in
+                    grind_qf only ((is y).1, y_other, y_apart, not_after, x_other, behind)
+              ]
+        ])
+
+    moved_end : (ring : ℕ) → ring < rings → moved ring ≡ ring
+    moved_end ring small =
+        let apart : ring ≢ rings + last = omega only (small) in grind only (apart)
+
+    moved_path : (x : ℕ) (list : List ℕ) (ring : ℕ) → ring < rings → last ≢ item → x ≢ rings + item
+        → has item list ≡ false → Inner old last → Relocates (rings + last) (rings + item) old new
+        → Path rings old x list ring → Path rings new (moved x) (renamed last item list) ring
+    moved_path x [] ring small differs apart _ its is (last_link, first_link) =
+        let step = moved_link x ring differs apart (omega only (small)) its is last_link first_link in
+        (step.0 ∙ moved_end ring small, ap (prev new) (sym (moved_end ring small)) ∙ step.1)
+    moved_path x (y ∷ rest) ring small differs apart absent its is (ahead, behind, path) =
+        let y_other : y ≢ item = grind only (absent) in
+        let y_apart : rings + y ≢ rings + item = λ e. y_other (omega only (e)) in
+        let step = moved_link x (rings + y) differs apart y_apart its is ahead behind in
+        (step.0 ∙ moved_item y, ap (prev new) (sym (moved_item y)) ∙ step.1,
+          subst (λ it. Path rings new it (renamed last item rest) ring) (moved_item y)
+            (moved_path (rings + y) rest ring small differs y_apart (grind only (absent)) its is path))
+
+  -- A path stays if its links do.
+  pub same_path : (old new : List rings-Link) (x : ℕ) (list : List ℕ) (ring size : ℕ)
+      → ((i : ℕ) → i < size → (next new i ≡ next old i) × (prev new i ≡ prev old i))
+      → x < size → ring < size → ((i : ℕ) → has i list ≡ true → rings + i < size)
+      → Path rings old x list ring → Path rings new x list ring
+  same_path old new x [] ring size same x_inside ring_inside _ (last, first) =
+      ((same x x_inside).0 ∙ last, (same ring ring_inside).1 ∙ first)
+  same_path old new x (y ∷ rest) ring size same x_inside ring_inside inside (ahead, behind, path) =
+      let y_inside = inside y (grind) in
+      ((same x x_inside).0 ∙ ahead, (same (rings + y) y_inside).1 ∙ behind,
+        same_path old new (rings + y) rest ring size same y_inside ring_inside
+          (λ i found. inside i (grind only (found))) path)
+
+  pub extended : (free : ℕ) (old new : List rings-Link) (lists : ℕ → List ℕ)
+      → length new ≡ length old + 1
+      → ((i : ℕ) → i < length old → (next new i ≡ next old i) × (prev new i ≡ prev old i))
+      → ((i : ℕ) → rings + i < length old → i ≢ free) → rings ≤ length old
+      → Holds free rings old lists → Holds (length old - rings) rings new lists
+  extended free old new lists size same all enough holds = record {
+    paths = λ ring small.
+        same_path old new ring (lists ring) ring (length old) same (holds.ends ring small) (holds.ends ring small)
+          (holds.inside ring small) (holds.paths ring small);
+    distinct = holds.distinct;
+    inside = λ ring small i found. omega only (size, holds.inside ring small i found);
+    covers = λ i here other.
+        let here : rings + i < length old = omega only (size, here, other, enough) in
+        holds.covers i here (all i here);
+    ends = λ ring small. omega only (size, holds.ends ring small);
+  }
+
+  -- `new` has the links of `between`, but for the last, which is `last`'s.
+  pub shortened : (old between new : List rings-Link) (lists : ℕ → List ℕ) (last item : ℕ)
+      → length old ≡ rings + last + 1 → length new ≡ rings + last
+      → ((i : ℕ) → i < rings + last → (next new i ≡ next between i) × (prev new i ≡ prev between i))
+      → item ≤ last
+      → ((ring : ℕ) → ring < rings → has item (lists ring) ≡ false)
+      → Holds item rings old lists
+      → (item ≡ last → between ≡ old)
+      → (item ≢ last → Relocates (rings + last) (rings + item) old between)
+      → Holds (length new) rings new (λ ring. renamed last item (lists ring))
+  shortened old between new lists last item size new_size same low absent holds if_last if_not =
+      elim (same_or_not item last) [
+        | inl it ↦
+            let gone : (ring : ℕ) → ring < rings → has last (lists ring) ≡ false =
+              λ ring small. ap (λ i. has i (lists ring)) (sym it) ∙ absent ring small in
+            let inside : (ring : ℕ) → ring < rings → (i : ℕ) → has i (lists ring) ≡ true → rings + i < rings + last =
+              λ ring small i found.
+                let other : i ≢ last = λ e. grind only (e, found, gone ring small) in
+                omega only (size, other, holds.inside ring small i found) in
+            same_lists (length new) new lists (λ ring. renamed last item (lists ring))
+              (λ ring small. sym (renamed_absent last item (lists ring) (gone ring small)))
+              (record {
+                paths = λ ring small.
+                    let end : ring < rings + last = omega only (small) in
+                    same_path old new ring (lists ring) ring (rings + last)
+                      (λ i below. ((same i below).0 ∙ ap (λ links. next links i) (if_last it),
+                        (same i below).1 ∙ ap (λ links. prev links i) (if_last it))) end end (inside ring small)
+                      (holds.paths ring small);
+                distinct = holds.distinct;
+                inside = λ ring small i found. omega only (new_size, inside ring small i found);
+                covers = λ i here _. holds.covers i (omega only (size, new_size, here)) (omega only (new_size, here, it));
+                ends = λ ring small. omega only (new_size, small);
+              })
+        | inr other ↦
+            let differs : last ≢ item = λ e. other (sym e) in
+            let its = covered item old lists holds last (omega only (size)) differs in
+            let is = if_not other in
+            let inside : (ring : ℕ) → ring < rings → (i : ℕ) → has i (renamed last item (lists ring)) ≡ true
+                → rings + i < rings + last =
+              λ ring small i found.
+                elim (same_or_not i item) [
+                  | inl e ↦ omega only (e, low, other)
+                  | inr i_other ↦
+                      let parts : (has i (lists ring) && not (eqb i last)) ≡ true =
+                        grind_qf only (has_renamed last item (lists ring) i (absent ring small), found, i_other) in
+                      let there : has i (lists ring) ≡ true = grind_qf only (parts) in
+                      let i_small : i ≢ last = λ e. grind only (parts, e) in
+                      omega only (size, i_small, holds.inside ring small i there)
+                ] in
+            record {
+              paths = λ ring small.
+                  let end : ring < rings + last = omega only (small) in
+                  same_path between new ring (renamed last item (lists ring)) ring (rings + last) same end end
+                    (inside ring small)
+                    (subst (λ it. Path rings between it (renamed last item (lists ring)) ring)
+                      (moved_end old between last item ring small)
+                      (moved_path old between last item ring (lists ring) ring small differs (omega only (small))
+                        (absent ring small) its is (holds.paths ring small)));
+              distinct = λ ring small.
+                  distinct_renamed last item (lists ring) (absent ring small) (holds.distinct ring small);
+              inside = λ ring small i found. omega only (new_size, inside ring small i found);
+              covers = λ i here _.
+                  elim (same_or_not i item) [
+                    | inl e ↦
+                        let it = holds.covers last (omega only (size)) differs in
+                        (it.0, it.1,
+                          grind only (has_renamed last item (lists it.0) i (absent it.0 it.1), e, it.2))
+                    | inr i_other ↦
+                        let it = holds.covers i (omega only (size, new_size, here)) i_other in
+                        let i_small : i ≢ last = omega only (new_size, here) in
+                        (it.0, it.1,
+                          grind only (has_renamed last item (lists it.0) i (absent it.0 it.1), i_other, i_small, it.2))
+                  ];
+              ends = λ ring small. omega only (new_size, small);
+            }
+      ]

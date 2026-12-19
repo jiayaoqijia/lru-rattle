@@ -1,0 +1,269 @@
+-- Copyright 2026 The lru-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the iterators give.
+from RattleGenerated.Prelude use ThisTarget
+mod Iterators {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌-◌, ◌<◌
+from Rattle.core.specs.Traits.Iterator use YieldsFirst, YieldsFirstBy, YieldsLastBy
+use Rattle.lru.crate.needs {𝓁} as needs
+from Rattle.lru.crate.proofs.Iterating use
+    at_there, back_some, back_spans, back_step, back_whole, front_spans, front_step, has_mid,
+    left_are, no_last, no_spans, no_spans_back
+from Rattle.lru.crate.proofs.Picks use picked_append, picked_size, sound_size
+from Rattle.lru.specs use Sound, Spans, Table, first, from_item, has, last, picked, seen_pair, shown
+from native.List use get_elem?, length, take
+from std.Bool use Bool
+from std.List use List, [], append-nil, reverse, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The pairs that an iterator has left.
+abbrev left_in : {K V : Type 0} → Table K V → (front : Option ℕ) (left : ℕ) → List (K × V)
+left_in table front left = picked table.entries (take left (from_item front table.recent))
+
+mod _ {K V : Type 0} (eq : K → K → Bool) (table : Table K V) (sound : Sound eq table) where
+  left_is : (front back : Option ℕ) (left : ℕ) → (spans : Spans table.recent front back left)
+      → left_in table front left ≡ picked table.entries spans.1
+  left_is front back left spans =
+      ap (picked table.entries) (left_are table.recent front back left sound.distinct spans)
+
+  below : (before after : List ℕ) (at : ℕ) → table.recent ≡ before ++ at ∷ after → at < length table.entries
+  below before after at is = sound.inside at (ap (has at) is ∙ at_there before after at)
+
+  left_count : (front back : Option ℕ) (left : ℕ) → (spans : Spans table.recent front back left)
+      → left ≡ length (left_in table front left)
+  left_count front back left spans =
+      spans.4 ∙ sym (picked_size table.entries spans.1 (λ i there. sound.inside i
+          (ap (has i) spans.3 ∙ has_mid spans.0 spans.1 spans.2 i there)))
+        ∙ ap length (sym (left_is front back left spans))
+
+  abbrev all_left : (front back : Option ℕ) (left : ℕ) → front ≡ first table.recent → back ≡ last table.recent
+      → left ≡ length table.entries
+      → Spans table.recent front back left
+  all_left front back left front_is back_is size =
+      ([], table.recent, [], sym (append-nil table.recent),
+        size ∙ sym (sound_size eq table sound) ∙ picked_size table.entries table.recent sound.inside,
+        λ _. (front_is, back_is))
+
+  mod _ (front back : Option ℕ) (left : ℕ) (spans : Spans table.recent front back left) (some_left : left ≢ 0)
+      (at : ℕ) where
+    front_below : front ≡ some at → at < length table.entries
+    front_below here =
+        let step = front_step table.recent front back left at spans some_left here in
+        below step.0 (step.1 ++ step.2) at step.3
+
+    back_below : back ≡ some at → at < length table.entries
+    back_below here =
+        let step = back_step table.recent front back left at spans some_left here in
+        below (step.0 ++ step.1) step.2 at step.3
+
+    front_rest : front ≡ some at → (next : Option ℕ)
+        → ((before rest : List ℕ) → table.recent ≡ before ++ at ∷ rest → next ≡ first rest)
+        → Spans table.recent next back (left - 1)
+    front_rest here next next_is =
+        let step = front_step table.recent front back left at spans some_left here in
+        front_spans table.recent back next left at step (next_is step.0 (step.1 ++ step.2) step.3)
+
+    back_rest : back ≡ some at → (next : Option ℕ)
+        → ((before rest : List ℕ) → table.recent ≡ before ++ at ∷ rest → next ≡ last before)
+        → Spans table.recent front next (left - 1)
+    back_rest here next next_is =
+        let step = back_step table.recent front back left at spans some_left here in
+        back_spans table.recent front next left at step (next_is (step.0 ++ step.1) step.2 step.3)
+
+    front_gives : (here : front ≡ some at) (next : Option ℕ)
+        → (next_is : (before rest : List ℕ) → table.recent ≡ before ++ at ∷ rest → next ≡ first rest)
+        → (pair : K × V) → get_elem? table.entries at ≡ some pair
+        → left_in table front left ≡ pair ∷ left_in table next (left - 1)
+    front_gives here next next_is pair there =
+        let step = front_step table.recent front back left at spans some_left here in
+        let rest = left_is next back (left - 1)
+          (front_spans table.recent back next left at step (next_is step.0 (step.1 ++ step.2) step.3)) in
+        ap (λ it. left_in table it left) here
+          ∙ left_is (some at) back left (step.0, at ∷ step.1, step.2, step.3, omega only (step.4, some_left), λ _. (refl, step.5))
+          ∙ ap (λ o. shown o ++ picked table.entries step.1) there
+          ∙ ap (λ it. pair ∷ it) (sym rest)
+
+    back_gives : (here : back ≡ some at) (next : Option ℕ)
+        → (next_is : (before rest : List ℕ) → table.recent ≡ before ++ at ∷ rest → next ≡ last before)
+        → (pair : K × V) → get_elem? table.entries at ≡ some pair
+        → left_in table front left ≡ left_in table front (left - 1) ++ [ pair ]
+    back_gives here next next_is pair there =
+        let step = back_step table.recent front back left at spans some_left here in
+        let rest = left_is front next (left - 1)
+          (back_spans table.recent front next left at step (next_is (step.0 ++ step.1) step.2 step.3)) in
+        left_is front (some at) left (back_whole table.recent front left at step)
+          ∙ picked_append table.entries step.1 [ at ]
+          ∙ ap (λ it. picked table.entries step.1 ++ it)
+            (append-nil (shown (get_elem? table.entries at)) ∙ ap shown there)
+          ∙ ap (λ it. it ++ [ pair ]) (sym rest)
+
+-- A cache gives its last pair, and keeps the others.
+owned : {K V : Type 0} (pairs before after : List (K × V)) → before ≡ reverse pairs
+    → after ≡ reverse (take (length pairs - 1) pairs)
+    → YieldsFirst before (last pairs) after
+owned pairs before after before_is after_is = go (last pairs) refl
+  where
+    go : (o : Option _) → last pairs ≡ o → YieldsFirst before o after
+    go none is =
+        let empty = no_last pairs is in
+        (before_is ∙ ap reverse empty, after_is ∙ ap (λ it. reverse (take (length it - 1) it)) empty)
+    go (some pair) is = before_is ∙ back_some pairs pair is ∙ ap (λ it. pair ∷ it) (sym after_is)
+
+-- ---- From the front
+
+pub iter-impl-Iterator-for-Iter-a-K-V-next-after-front-requires :
+    needs.iter-impl-Iterator-for-Iter-a-K-V-next-after-front-requires-goal
+iter-impl-Iterator-for-Iter-a-K-V-next-after-front-requires g known =
+    front_below g.K-PartialEq.eq known.fields_of-self.table.now known.laws.ensures.value known.fields_of-self.front
+      known.fields_of-self.back known.fields_of-self.left known.invariant_of-self.spans known.if-left-eq0.is
+      known.in-Some.field-0 known.in-Some.is
+
+pub iter-impl-Iterator-for-Iter-a-K-V-next-pair-requires :
+    needs.iter-impl-Iterator-for-Iter-a-K-V-next-pair-requires-goal
+iter-impl-Iterator-for-Iter-a-K-V-next-pair-requires g known =
+    front_below g.K-PartialEq.eq known.fields_of-self.table.now known.laws.ensures.value known.fields_of-self.front
+      known.fields_of-self.back known.fields_of-self.left known.invariant_of-self.spans known.if-left-eq0.is
+      known.in-Some.field-0 known.in-Some.is
+
+pub iter-impl-Iterator-for-Iter-a-K-V-next-invariant_of-self :
+    needs.iter-impl-Iterator-for-Iter-a-K-V-next-invariant_of-self-goal
+iter-impl-Iterator-for-Iter-a-K-V-next-invariant_of-self g known =
+    let it = known.fields_of-self in
+    let spans = known.invariant_of-self.spans in
+    record {
+      spans = elim known.match-front.branch [
+        | inl way ↦
+            subst (λ left. Spans it.table.now.recent known.match-front.self-front it.back left)
+              (sym way.self-left-is)
+              (subst (λ front. Spans it.table.now.recent front it.back (it.left - 1)) (sym way.self-front-is)
+                (front_rest g.K-PartialEq.eq it.table.now known.laws.ensures.value it.front it.back it.left spans
+                  known.if-left-eq0.is way.in-Some.field-0 way.in-Some.is way.after-front.result
+                  way.after-front.ensures.value))
+        | inr way ↦
+            absurd (no_spans it.left (subst (λ front. Spans it.table.now.recent front it.back it.left) way.in-None.is spans)
+              known.if-left-eq0.is)
+      ];
+    }
+
+pub iter-impl-Iterator-for-Iter-a-K-V-next-returns : needs.iter-impl-Iterator-for-Iter-a-K-V-next-returns-goal
+iter-impl-Iterator-for-Iter-a-K-V-next-returns g known =
+    let it = known.fields_of-self in
+    let spans = known.invariant_of-self.spans in
+    let table = it.table.now in
+    record {
+      lower = elim known.match-front.branch [
+        | inl way ↦
+            subst (λ value. YieldsFirstBy seen_pair known.args.self.old value known.args.self.new) (sym way.value-is)
+              (it.is
+                ∙ front_gives g.K-PartialEq.eq table known.laws.ensures.value it.front it.back it.left spans
+                  known.if-left-eq0.is way.in-Some.field-0 way.in-Some.is way.after-front.result
+                  way.after-front.ensures.value (seen_pair way.pair.result) way.pair.ensures.value
+                ∙ ap (λ front. seen_pair way.pair.result ∷ left_in table front (it.left - 1)) (sym way.self-front-is)
+                ∙ ap (λ left. seen_pair way.pair.result ∷ left_in table known.match-front.self-front left)
+                  (sym way.self-left-is)
+                ∙ ap (λ rest. seen_pair way.pair.result ∷ rest) (sym known.end-self))
+        | inr way ↦
+            absurd (no_spans it.left (subst (λ front. Spans table.recent front it.back it.left) way.in-None.is spans)
+              known.if-left-eq0.is)
+      ];
+    }
+
+-- ---- From the back
+
+pub iter-impl-DoubleEndedIterator-for-Iter-a-K-V-next_back-before-back-requires :
+    needs.iter-impl-DoubleEndedIterator-for-Iter-a-K-V-next_back-before-back-requires-goal
+iter-impl-DoubleEndedIterator-for-Iter-a-K-V-next_back-before-back-requires g known =
+    back_below g.K-PartialEq.eq known.fields_of-self.table.now known.laws.ensures.value known.fields_of-self.front
+      known.fields_of-self.back known.fields_of-self.left known.invariant_of-self.spans known.if-left-eq0.is
+      known.in-Some.field-0 known.in-Some.is
+
+pub iter-impl-DoubleEndedIterator-for-Iter-a-K-V-next_back-pair-requires :
+    needs.iter-impl-DoubleEndedIterator-for-Iter-a-K-V-next_back-pair-requires-goal
+iter-impl-DoubleEndedIterator-for-Iter-a-K-V-next_back-pair-requires g known =
+    back_below g.K-PartialEq.eq known.fields_of-self.table.now known.laws.ensures.value known.fields_of-self.front
+      known.fields_of-self.back known.fields_of-self.left known.invariant_of-self.spans known.if-left-eq0.is
+      known.in-Some.field-0 known.in-Some.is
+
+pub iter-impl-DoubleEndedIterator-for-Iter-a-K-V-next_back-invariant_of-self :
+    needs.iter-impl-DoubleEndedIterator-for-Iter-a-K-V-next_back-invariant_of-self-goal
+iter-impl-DoubleEndedIterator-for-Iter-a-K-V-next_back-invariant_of-self g known =
+    let it = known.fields_of-self in
+    let spans = known.invariant_of-self.spans in
+    record {
+      spans = elim known.match-back.branch [
+        | inl way ↦
+            subst (λ left. Spans it.table.now.recent it.front known.match-back.self-back left)
+              (sym way.self-left-is)
+              (subst (λ back. Spans it.table.now.recent it.front back (it.left - 1)) (sym way.self-back-is)
+                (back_rest g.K-PartialEq.eq it.table.now known.laws.ensures.value it.front it.back it.left spans
+                  known.if-left-eq0.is way.in-Some.field-0 way.in-Some.is way.before-back.result
+                  way.before-back.ensures.value))
+        | inr way ↦
+            absurd (no_spans_back it.left
+              (subst (λ back. Spans it.table.now.recent it.front back it.left) way.in-None.is spans)
+              known.if-left-eq0.is)
+      ];
+    }
+
+pub iter-impl-DoubleEndedIterator-for-Iter-a-K-V-next_back-returns :
+    needs.iter-impl-DoubleEndedIterator-for-Iter-a-K-V-next_back-returns-goal
+iter-impl-DoubleEndedIterator-for-Iter-a-K-V-next_back-returns g known =
+    let it = known.fields_of-self in
+    let spans = known.invariant_of-self.spans in
+    let table = it.table.now in
+    record {
+      lower = elim known.match-back.branch [
+        | inl way ↦
+            subst (λ value. YieldsLastBy seen_pair known.args.self.old value known.args.self.new) (sym way.value-is)
+              (it.is
+                ∙ back_gives g.K-PartialEq.eq table known.laws.ensures.value it.front it.back it.left spans
+                  known.if-left-eq0.is way.in-Some.field-0 way.in-Some.is way.before-back.result
+                  way.before-back.ensures.value (seen_pair way.pair.result) way.pair.ensures.value
+                ∙ ap (λ left. left_in table it.front left ++ [ seen_pair way.pair.result ]) (sym way.self-left-is)
+                ∙ ap (λ rest. rest ++ [ seen_pair way.pair.result ]) (sym known.end-self))
+        | inr way ↦
+            absurd (no_spans_back it.left
+              (subst (λ back. Spans table.recent it.front back it.left) way.in-None.is spans)
+              known.if-left-eq0.is)
+      ];
+    }
+
+-- ---- How many, a fresh one, and one that owns the pairs
+
+pub iter-impl-ExactSizeIterator-for-Iter-a-K-V-len-returns :
+    needs.iter-impl-ExactSizeIterator-for-Iter-a-K-V-len-returns-goal
+iter-impl-ExactSizeIterator-for-Iter-a-K-V-len-returns g known =
+    let it = known.fields_of-self in
+    left_count g.K-PartialEq.eq it.table.now known.laws.ensures.value it.front it.back it.left
+      known.invariant_of-self.spans
+      ∙ ap length (sym it.is)
+
+pub iter-impl-LruCache-K-V-iter-invariant_of-result : needs.iter-impl-LruCache-K-V-iter-invariant_of-result-goal
+iter-impl-LruCache-K-V-iter-invariant_of-result g known =
+    record {
+      spans = all_left g.K-PartialEq.eq known.fields_of-self.table known.laws.ensures.value known.newest.result
+        known.oldest.result known.len.result known.newest.ensures.value known.oldest.ensures.value
+        known.len.ensures.value;
+    }
+
+pub iter-impl-LruCache-K-V-iter-returns : needs.iter-impl-LruCache-K-V-iter-returns-goal
+iter-impl-LruCache-K-V-iter-returns g known =
+    left_is g.K-PartialEq.eq known.fields_of-self.table known.laws.ensures.value known.newest.result
+      known.oldest.result known.len.result
+      (all_left g.K-PartialEq.eq known.fields_of-self.table known.laws.ensures.value known.newest.result
+        known.oldest.result known.len.result known.newest.ensures.value known.oldest.ensures.value
+        known.len.ensures.value)
+      ∙ ap (λ it. it.pairs) (sym known.fields_of-self.is)
+
+pub iter-impl-Iterator-for-IntoIter-K-V-next-returns : needs.iter-impl-Iterator-for-IntoIter-K-V-next-returns-goal
+iter-impl-Iterator-for-IntoIter-K-V-next-returns _ known =
+    let old = known.fields_of-self.cache.pairs in
+    let left = known.end-self ∙ ap (λ it. reverse it.pairs) known.pop_lru.ensures.after in
+    record {
+      lower = subst (λ value. YieldsFirst known.args.self.old value known.args.self.new)
+        (sym known.pop_lru.ensures.value) (owned old known.args.self.old known.args.self.new known.fields_of-self.is left);
+    }

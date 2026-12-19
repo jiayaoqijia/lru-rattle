@@ -1,0 +1,171 @@
+-- Copyright 2026 The lru-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What a step of an iterator leaves.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+from Rattle.lru.crate.proofs.Numbers use has_append
+from Rattle.lru.crate.proofs.Pairs use clash, same_some
+from Rattle.lru.crate.proofs.Picks use other_no, same_yes
+from Rattle.lru.specs.Linked use Distinct, first, has, last, last_or
+from Rattle.lru.specs.Pairs use Spans, from_item
+from native.List use length, lengths, take
+from std.Bool use cond, true
+from std.List use List, [], append_assoc, reverse, reverse_aux-append, ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {A : Type 0} where
+  some_last : (rest : List A) (other x : A) → last_or (some other) rest ≡ none → ⊥
+  some_last [] _ _ is = absurd (cc only (is))
+  some_last (y ∷ rest) _ x is = some_last rest y x is
+
+  -- A list without a last element is empty; another is the rest and the last one.
+  pub no_last : (list : List A) → last list ≡ none → list ≡ []
+  no_last [] _ = refl
+  no_last (x ∷ rest) is = absurd (some_last rest x x is)
+
+  split_or : (list : List A) (other x : A) → last_or (some other) list ≡ some x
+      → (rest : List A) × (other ∷ list ≡ rest ++ [ x ])
+  split_or [] other x is = ([], ap (λ it. [ it ]) (same_some is))
+  split_or (y ∷ list) other x is =
+      let more = split_or list y x is in (other ∷ more.0, ap (λ it. other ∷ it) more.1)
+
+  pub split_last : (list : List A) (x : A) → last list ≡ some x → (rest : List A) × (list ≡ rest ++ [ x ])
+  split_last [] _ is = absurd (cc only (is))
+  split_last (y ∷ list) x is = split_or list y x is
+
+  pub take_all : (one other : List A) → take (length one) (one ++ other) ≡ one
+  take_all [] _ = refl
+  take_all (x ∷ one) other = ap (λ it. x ∷ it) (take_all one other)
+
+  -- The last of two lists is that of the second one, if it has any.
+  pub last_more : (one other : List A) (before after : Option A) → length other ≢ 0
+      → last_or before (one ++ other) ≡ last_or after other
+  last_more _ [] _ _ some_there = absurd (some_there refl)
+  last_more [] (_ ∷ _) _ _ _ = refl
+  last_more (x ∷ one) other _ after some_there = last_more one other (some x) after some_there
+
+  pub first_more : (one other : List A) → length one ≢ 0 → first (one ++ other) ≡ first one
+  first_more [] _ some_there = absurd (some_there refl)
+  first_more (_ ∷ _) _ _ = refl
+
+  -- Backwards, the last one comes first.
+  pub back_some : (list : List A) (x : A) → last list ≡ some x
+      → reverse list ≡ x ∷ reverse (take (length list - 1) list)
+  back_some list x is =
+      let parts = split_last list x is in
+      let count : length (parts.0 ++ [ x ]) - 1 ≡ length parts.0 = omega only (lengths) in
+      ap reverse parts.1
+        ∙ reverse_aux-append parts.0 [ x ] []
+        ∙ ap (λ it. x ∷ reverse it)
+          (sym (take_all parts.0 [ x ]) ∙ ap (λ n. take n (parts.0 ++ [ x ])) (sym count)
+            ∙ ap (λ it. take (length it - 1) it) (sym parts.1))
+
+-- ---- Numbers from one of them on
+
+from_at : (before rest : List ℕ) (x : ℕ) → Distinct (before ++ x ∷ rest)
+    → from_item (some x) (before ++ x ∷ rest) ≡ x ∷ rest
+from_at [] rest x _ = ap (λ b. cond b (x ∷ rest) (from_item (some x) rest)) (same_yes x x refl)
+from_at (y ∷ before) rest x (apart, more) =
+    let there : has x (before ++ x ∷ rest) ≡ true =
+      has_append before (x ∷ rest) x ∙ grind only (same_yes x x refl) in
+    let differs : y ≢ x = λ same. clash there (ap (λ i. has i (before ++ x ∷ rest)) (sym same) ∙ apart) in
+    ap (λ b. cond b (y ∷ before ++ x ∷ rest) (from_item (some x) (before ++ x ∷ rest))) (other_no y x differs)
+      ∙ from_at before rest x more
+
+-- The numbers that are left are those in the middle.
+pub left_are : (recent : List ℕ) (front back : Option ℕ) (count : ℕ) → Distinct recent
+    → (spans : Spans recent front back count) → take count (from_item front recent) ≡ spans.1
+left_are recent front back count distinct (before, [], after, is, size, ends) =
+    ap (λ n. take n (from_item front recent)) size
+left_are recent front back count distinct (before, x ∷ mid, after, is, size, ends) =
+    let there : count ≢ 0 = omega only (size) in
+    ap (λ n. take n (from_item front recent)) size
+      ∙ ap (λ it. take (length (x ∷ mid)) (from_item it recent)) (ends there).0
+      ∙ ap (λ it. take (length (x ∷ mid)) (from_item (some x) it)) is
+      ∙ ap (take (length (x ∷ mid))) (from_at before (mid ++ after) x (subst Distinct is distinct))
+      ∙ take_all (x ∷ mid) after
+
+pub no_spans : {recent : List ℕ} {back : Option ℕ} (count : ℕ) → Spans recent none back count → count ≢ 0 → ⊥
+no_spans count (_, [], _, _, size, _) some_left = some_left size
+no_spans count (_, x ∷ mid, _, _, _, ends) some_left = absurd (cc only ((ends some_left).0))
+
+pub no_spans_back : {recent : List ℕ} {front : Option ℕ} (count : ℕ) → Spans recent front none count → count ≢ 0
+    → ⊥
+no_spans_back count (_, mid, _, _, size, ends) some_left =
+    some_left (size ∙ ap length (no_last mid (sym (ends some_left).1)))
+
+-- ---- A step at the front, and at the back
+
+abbrev pub Front : List ℕ → (back : Option ℕ) (count at : ℕ) → Type 0
+Front recent back count at =
+    (before rest after : List ℕ) × (recent ≡ before ++ (at ∷ (rest ++ after))) × (count - 1 ≡ length rest)
+    × (back ≡ last (at ∷ rest))
+
+pub front_step : (recent : List ℕ) (front back : Option ℕ) (count at : ℕ) → Spans recent front back count
+    → count ≢ 0 → front ≡ some at
+    → Front recent back count at
+front_step _ _ _ count _ (_, [], _, _, size, _) some_left _ = absurd (some_left size)
+front_step recent front back count at (before, x ∷ rest, after, is, size, ends) some_left here =
+    let same : x ≡ at = same_some (sym (ends some_left).0 ∙ here) in
+    (before, rest, after,
+      is ∙ ap (λ i. before ++ (i ∷ (rest ++ after))) same,
+      omega only (size, lengths),
+      (ends some_left).1 ∙ ap (λ i. last (i ∷ rest)) same)
+
+abbrev pub front_spans : (recent : List ℕ) (back next : Option ℕ) (count at : ℕ) → (step : Front recent back count at)
+    → next ≡ first (step.1 ++ step.2)
+    → Spans recent next back (count - 1)
+front_spans recent back next count at (before, rest, after, is, size, ends) next_is =
+    (before ++ [ at ], rest, after,
+      is ∙ sym (append_assoc before [ at ] (rest ++ after)),
+      size,
+      λ some_left.
+        let there : length rest ≢ 0 = omega only (size, some_left) in
+        (next_is ∙ first_more rest after there, ends ∙ last_more [ at ] rest none none there))
+
+abbrev pub Back : List ℕ → (front : Option ℕ) (count at : ℕ) → Type 0
+Back recent front count at =
+    (before rest after : List ℕ) × (recent ≡ (before ++ rest) ++ (at ∷ after)) × (count ≡ length rest + 1)
+    × (front ≡ first (rest ++ [ at ]))
+
+pub back_step : (recent : List ℕ) (front back : Option ℕ) (count at : ℕ) → Spans recent front back count
+    → count ≢ 0 → back ≡ some at
+    → Back recent front count at
+back_step recent front back count at (before, mid, after, is, size, ends) some_left here =
+    let parts = split_last mid at (sym (ends some_left).1 ∙ here) in
+    (before, parts.0, after,
+      is ∙ ap (λ it. before ++ (it ++ after)) parts.1
+        ∙ ap (λ it. before ++ it) (append_assoc parts.0 [ at ] after)
+        ∙ sym (append_assoc before parts.0 (at ∷ after)),
+      size ∙ ap length parts.1 ∙ omega only (lengths),
+      (ends some_left).0 ∙ ap first parts.1)
+
+abbrev pub back_spans : (recent : List ℕ) (front next : Option ℕ) (count at : ℕ) → (step : Back recent front count at)
+    → next ≡ last (step.0 ++ step.1)
+    → Spans recent front next (count - 1)
+back_spans recent front next count at (before, rest, after, is, size, starts) next_is =
+    (before, rest, at ∷ after,
+      is ∙ append_assoc before rest (at ∷ after),
+      omega only (size),
+      λ some_left.
+        let there : length rest ≢ 0 = omega only (size, some_left) in
+        (starts ∙ first_more rest [ at ] there, next_is ∙ last_more before rest none none there))
+
+-- The numbers with the last one.
+abbrev pub back_whole : (recent : List ℕ) (front : Option ℕ) (count at : ℕ) → (step : Back recent front count at)
+    → Spans recent front (some at) count
+back_whole recent front count at (before, rest, after, is, size, starts) =
+    (before, rest ++ [ at ], after,
+      is ∙ append_assoc before rest (at ∷ after) ∙ ap (λ it. before ++ it) (sym (append_assoc rest [ at ] after)),
+      size ∙ omega only (lengths),
+      λ _. (starts, sym (last_more rest [ at ] none none (λ none_there. absurd (cc only (none_there))))))
+
+pub at_there : (before after : List ℕ) (at : ℕ) → has at (before ++ at ∷ after) ≡ true
+at_there before after at = has_append before (at ∷ after) at ∙ grind only (same_yes at at refl)
+
+pub has_mid : (before mid after : List ℕ) (i : ℕ) → has i mid ≡ true → has i (before ++ (mid ++ after)) ≡ true
+has_mid before mid after i there =
+    has_append before (mid ++ after) i ∙ grind only (has_append mid after i, there)

@@ -1,0 +1,212 @@
+// Copyright 2026 The lru-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Doubly linked lists that share one set of items, so that each item is in one of them.
+//!
+//! The cache has two of these: one with a single ring, for the order of use, and one with a ring for
+//! each bucket of its hash table. An item is a number, the place of its entry.
+
+use std::marker::Model;
+
+#[derive(Clone, Copy)]
+pub(crate) struct Link {
+    prev: usize,
+    next: usize,
+}
+
+/// The first `rings` links are the ends of the rings, and lead to themselves if a ring is empty. The
+/// others are those of the items, from item 0 up.
+#[derive(Drop)]
+pub(crate) struct Rings {
+    links: Vec<Link>,
+    rings: usize,
+
+    ghost ringed: { specs.Ringed rings links },
+}
+
+impl Model for Rings {
+    ghost Value = { specs.Rings };
+    ghost Rings = {
+        λ links rings. record {
+            rings = rings;
+            items = length links - rings;
+            list = specs.list_of rings links;
+        }
+    };
+}
+
+/// Takes a link out, so that its neighbours lead to each other.
+#[inline(always)]
+fn unlink(links: &mut [Link], at: usize)
+    requires { at < length links.old }
+    requires bounds { specs.next links.old at < length links.old × specs.prev links.old at < length links.old }
+    ensures size { length links.new ≡ length links.old }
+    ensures { specs.Unlinks at links.old links.new }
+{
+    let Link { prev, next } = links[at];
+    links[prev].next = next;
+    links[next].prev = prev;
+}
+
+/// Puts a link after another.
+#[inline(always)]
+fn link_after(links: &mut [Link], place: usize, at: usize)
+    requires { place < length links.old × at < length links.old }
+    requires bounds { specs.next links.old place < length links.old }
+    requires apart { (at ≢ place) × (specs.next links.old place ≢ at) }
+    ensures size { length links.new ≡ length links.old }
+    ensures { specs.Inserts place at links.old links.new }
+{
+    let next = links[place].next;
+    links[at] = Link { prev: place, next };
+    links[place].next = at;
+    links[next].prev = at;
+}
+
+/// Puts the link at `from` in another place, and its neighbours lead there.
+#[inline(always)]
+fn relocate(links: &mut [Link], from: usize, to: usize)
+    requires { from < length links.old × to < length links.old }
+    requires bounds { specs.next links.old from < length links.old × specs.prev links.old from < length links.old }
+    ensures size { length links.new ≡ length links.old }
+    ensures { specs.Relocates from to links.old links.new }
+{
+    let link = links[from];
+    links[link.prev].next = to;
+    links[link.next].prev = to;
+    links[to] = link;
+}
+
+impl Rings {
+    pub(crate) fn new(rings: usize) -> Rings
+        ensures { (result.rings ≡ rings) × (result.items ≡ 0) × ((ring : ℕ) → ring < rings → result.list ring ≡ []) }
+    {
+        let mut links = Vec::with_capacity(rings);
+        let mut count = 0;
+        while count < rings {
+            links.push(Link { prev: count, next: count });
+            count += 1;
+        }
+        Rings { links, rings }
+    }
+
+    #[inline(always)]
+    pub(crate) fn rings(&self) -> usize
+        ensures { result ≡ self.now.rings }
+    {
+        self.rings
+    }
+
+    /// It does nothing, and says what holds of all rings.
+    #[inline(always)]
+    pub(crate) fn laws(&self)
+        ensures { specs.Listed self.now }
+    {
+        self.links.len();
+    }
+
+    #[inline(always)]
+    pub(crate) fn first(&self, ring: usize) -> Option<usize>
+        requires { ring < self.now.rings }
+        ensures { result ≡ specs.first (self.now.list ring) }
+    {
+        let next = self.links[ring].next;
+        if next < self.rings { None } else { Some(next - self.rings) }
+    }
+
+    #[inline(always)]
+    pub(crate) fn last(&self, ring: usize) -> Option<usize>
+        requires { ring < self.now.rings }
+        ensures { result ≡ specs.last (self.now.list ring) }
+    {
+        let prev = self.links[ring].prev;
+        if prev < self.rings { None } else { Some(prev - self.rings) }
+    }
+
+    #[inline(always)]
+    pub(crate) fn after(&self, item: usize) -> Option<usize>
+        requires { item < self.now.items }
+        ensures {
+            (ring : ℕ) → ring < self.now.rings → (before rest : List ℕ) → self.now.list ring ≡ before ++ item ∷ rest →
+              result ≡ specs.first rest
+        }
+    {
+        let next = self.links[self.rings + item].next;
+        if next < self.rings { None } else { Some(next - self.rings) }
+    }
+
+    #[inline(always)]
+    pub(crate) fn before(&self, item: usize) -> Option<usize>
+        requires { item < self.now.items }
+        ensures {
+            (ring : ℕ) → ring < self.now.rings → (before rest : List ℕ) → self.now.list ring ≡ before ++ item ∷ rest →
+              result ≡ specs.last before
+        }
+    {
+        let prev = self.links[self.rings + item].prev;
+        if prev < self.rings { None } else { Some(prev - self.rings) }
+    }
+
+    /// Makes a new item, the one after all others, and puts it at the front of a ring.
+    #[inline]
+    pub(crate) fn push(&mut self, ring: usize)
+        requires { ring < self.old.rings }
+        ensures counts { (self.new.rings ≡ self.old.rings) × (self.new.items ≡ self.old.items + 1) }
+        ensures {
+            (i : ℕ) → i < self.old.rings →
+              self.new.list i ≡ specs.fronted ring self.old.items self.old.list i
+        }
+    {
+        let at = self.links.len();
+        self.links.push(Link { prev: at, next: at });
+        link_after(&mut self.links, ring, at);
+    }
+
+    #[inline]
+    pub(crate) fn move_to_front(&mut self, ring: usize, item: usize)
+        requires { ring < self.old.rings × item < self.old.items }
+        ensures counts { (self.new.rings ≡ self.old.rings) × (self.new.items ≡ self.old.items) }
+        ensures {
+            (i : ℕ) → i < self.old.rings →
+              self.new.list i ≡ specs.fronted ring item (λ j. specs.without item (self.old.list j)) i
+        }
+    {
+        let at = self.rings + item;
+        unlink(&mut self.links, at);
+        link_after(&mut self.links, ring, at);
+    }
+
+    #[inline]
+    pub(crate) fn move_to_back(&mut self, ring: usize, item: usize)
+        requires { ring < self.old.rings × item < self.old.items }
+        ensures counts { (self.new.rings ≡ self.old.rings) × (self.new.items ≡ self.old.items) }
+        ensures {
+            (i : ℕ) → i < self.old.rings →
+              self.new.list i ≡ specs.backed ring item (λ j. specs.without item (self.old.list j)) i
+        }
+    {
+        let at = self.rings + item;
+        unlink(&mut self.links, at);
+        let last = self.links[ring].prev;
+        link_after(&mut self.links, last, at);
+    }
+
+    /// Removes an item. The one after all others takes its number.
+    #[inline]
+    pub(crate) fn swap_remove(&mut self, item: usize)
+        requires { item < self.old.items }
+        ensures counts { (self.new.rings ≡ self.old.rings) × (self.new.items + 1 ≡ self.old.items) }
+        ensures {
+            (i : ℕ) → i < self.old.rings →
+              self.new.list i ≡ specs.renamed self.new.items item (specs.without item (self.old.list i))
+        }
+    {
+        let at = self.rings + item;
+        unlink(&mut self.links, at);
+        let last = self.links.len() - 1;
+        if at != last {
+            relocate(&mut self.links, last, at);
+        }
+        self.links.truncate(last);
+    }
+}

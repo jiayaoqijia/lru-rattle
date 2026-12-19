@@ -1,0 +1,53 @@
+-- Copyright 2026 The lru-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌-◌, ◌<◌, ◌≤◌
+use Rattle.lru.crate.given {𝓁} as asked_for
+from Rattle.lru.crate.proofs.Search use Walks, left_from
+from Rattle.lru.specs use AreFiled
+from Rattle.std.specs.Collections.Query use against
+from native.List use get_elem?, length, take
+from std.Logic use ◌⊎◌
+from std.Option use some
+from std.Path use ◌≡◌
+
+abbrev pub rings-impl-Rings-new : asked_for.rings-impl-Rings-new-given
+rings-impl-Rings-new = record {
+  loop-count = λ now.
+      (length now.links ≡ now.count) × (now.count ≤ now.rings)
+      × ((x : ℕ) → x < now.count → get_elem? now.links x ≡ some (record { prev = x; next = x }));
+  loop-count-measure = λ now. now.rings - now.count;
+}
+
+-- What was seen of the bucket doesn't hold the key, and `at` leads to the rest.
+abbrev pub table-impl-Table-K-V-find : (g : _) → asked_for.table-impl-Table-K-V-find-given g
+table-impl-Table-K-V-find g = record {
+  search = λ now.
+      let index = now.fields_of-self.index in
+      Walks (against g.Q-PartialEq.eq g.K-Borrow.borrowed now.key) now.fields_of-self.entries
+        (index.list (now.hash % index.rings)) now.at;
+  search-measure = λ now.
+      let index = now.fields_of-self.index in left_from (index.list (now.hash % index.rings)) now.at;
+}
+
+-- The first `count` entries are filed.
+abbrev pub table-filed : (g : _) → asked_for.table-filed-given g
+table-filed g = record {
+  loop-count = λ now.
+      (now.index.rings ≡ now.rings) × (now.index.items ≡ now.count) × (now.count ≤ length now.entries.now)
+      × AreFiled g.K-Hash.hash (take now.count now.entries.now) now.index;
+  loop-count-measure = λ now. length now.entries - now.count;
+}
+
+-- The pairs so far are the first ones of those that there were, and no more went than had to.
+abbrev pub impl-LruCache-K-V-resize : (g : _) → asked_for.impl-LruCache-K-V-resize-given g
+impl-LruCache-K-V-resize g = record {
+  shrink = λ now.
+      let all = now.args.self.old.pairs in
+      (length now.self.old.pairs ≡ now.left) × (now.self.old.pairs ≡ take now.left all)
+      × ((now.room ≤ now.left) ⊎ (now.left ≡ length all));
+  shrink-measure = λ now. now.left;
+}

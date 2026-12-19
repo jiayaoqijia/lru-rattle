@@ -1,0 +1,186 @@
+-- Copyright 2026 The lru-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Looking for a key in its bucket, and filing all entries in a new hash table.
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌<◌
+from Rattle.core.specs.Traits.Cmp use IsEquivalence
+from Rattle.core.specs.Traits.Hash use State, seed
+from Rattle.lru.crate.proofs.Numbers use has_append
+from Rattle.lru.crate.proofs.Pairs use entry_at, pairs_length, same_some
+from Rattle.lru.specs.Pairs use AreApart, AreFiled, Fails, Passes, hash_of, pairs_of
+from Rattle.lru.specs.Linked use Distinct, Rings, first, has
+from Rattle.lru.types use table-Entry
+from Rattle.std.specs.Collections.Query use against
+from native.Bool use eqb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+either : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+either true = inl refl
+either false = inr refl
+
+-- ---- How many numbers are left
+
+abbrev pub left_at : List ℕ → ℕ → ℕ
+left_at [] _ = 0
+left_at (x ∷ rest) item = cond (eqb x item) (suc (length rest)) (left_at rest item)
+
+abbrev pub left_from : List ℕ → Option ℕ → ℕ
+left_from _ none = 0
+left_from list (some item) = left_at list item
+
+left_here : (seen : List ℕ) (item : ℕ) (rest : List ℕ) → Distinct (seen ++ item ∷ rest)
+    → left_at (seen ++ item ∷ rest) item ≡ suc (length rest)
+left_here [] item rest _ = grind
+left_here (x ∷ seen) item rest (apart, more) =
+    grind only (apart, has_append seen (item ∷ rest) item, left_here seen item rest more)
+
+pub fewer_left : (list seen : List ℕ) (item : ℕ) (rest : List ℕ) → Distinct list → list ≡ seen ++ item ∷ rest
+    → left_from list (first rest) < left_from list (some item)
+fewer_left list seen item [] distinct is =
+    let here = left_here seen item [] (subst Distinct is distinct) in
+    let here : left_at list item ≡ 1 = ap (λ it. left_at it item) is ∙ here in omega only (here)
+fewer_left list seen item (next ∷ rest) distinct is =
+    let here : left_at list item ≡ suc (length (next ∷ rest)) =
+      ap (λ it. left_at it item) is ∙ left_here seen item (next ∷ rest) (subst Distinct is distinct) in
+    let again : list ≡ (seen ++ [ item ]) ++ next ∷ rest = is ∙ sym (append_assoc seen [ item ] (next ∷ rest)) in
+    let after : left_at list next ≡ suc (length rest) =
+      ap (λ it. left_at it next) again ∙ left_here (seen ++ [ item ]) next rest (subst Distinct again distinct) in
+    let size : length (next ∷ rest) ≡ suc (length rest) = refl in
+    omega only (here, after, size)
+
+-- ---- The walk
+
+-- A bucket is what was seen and what is left, and no key that was seen passes the test.
+abbrev pub Walks : {K V : Type 0} (test : K → Bool) (entries : List (table-Entry K V)) (bucket : List ℕ)
+    → (at : Option ℕ) → Type 0
+Walks {K} {V} test entries bucket at =
+    (seen rest : List ℕ) × (bucket ≡ seen ++ rest) × (at ≡ first rest)
+    × ((i : ℕ) (entry : table-Entry K V) → has i seen ≡ true → get_elem? entries i ≡ some entry
+      → test entry.key ≡ false)
+
+mod _ {K V : Type 0} (test : K → Bool) (entries : List (table-Entry K V)) (bucket : List ℕ) where
+  pub walk_starts : (at : Option ℕ) → at ≡ first bucket → Walks test entries bucket at
+  walk_starts at is = ([], bucket, refl, is, λ i entry here _. absurd (cc only (here)))
+
+  -- What the walk says of an item that it's at.
+  pub walk_at : (item : ℕ) → Walks test entries bucket (some item)
+      → (seen rest : List ℕ) × (bucket ≡ seen ++ item ∷ rest)
+        × ((i : ℕ) (entry : table-Entry K V) → has i seen ≡ true → get_elem? entries i ≡ some entry
+          → test entry.key ≡ false)
+  walk_at item (_, [], _, is, _) = absurd (cc only (is))
+  walk_at item (seen, next ∷ rest, splits, is, fail) =
+      (seen, rest, subst (λ it. bucket ≡ seen ++ it ∷ rest) (sym (same_some is)) splits, fail)
+
+  pub walk_goes_on : (item : ℕ) (entry : table-Entry K V) (seen rest : List ℕ) (next : Option ℕ)
+      → bucket ≡ seen ++ item ∷ rest
+      → ((i : ℕ) (entry : table-Entry K V) → has i seen ≡ true → get_elem? entries i ≡ some entry
+        → test entry.key ≡ false)
+      → get_elem? entries item ≡ some entry
+      → test entry.key ≡ false
+      → next ≡ first rest
+      → Walks test entries bucket next
+  walk_goes_on item entry seen rest next splits fail there fails is =
+      (seen ++ [ item ], rest, splits ∙ sym (append_assoc seen [ item ] rest), is, each)
+    where
+      each : (i : ℕ) (other : table-Entry K V) → has i (seen ++ [ item ]) ≡ true
+          → get_elem? entries i ≡ some other → test other.key ≡ false
+      each i other here there_i =
+          elim (either (has i seen)) [
+            | inl before ↦ fail i other before there_i
+            | inr absent ↦
+                let same : item ≡ i = grind only (has_append seen [ item ] i, here, absent) in
+                let entry_is : entry ≡ other =
+                  same_some (sym there ∙ ap (get_elem? entries) same ∙ there_i) in
+                ap (λ it. test it.key) (sym entry_is) ∙ fails
+          ]
+
+  pub walk_ends : Walks test entries bucket none → (i : ℕ) (entry : table-Entry K V) → has i bucket ≡ true
+      → get_elem? entries i ≡ some entry → test entry.key ≡ false
+  walk_ends (seen, [], splits, _, fail) i entry here there =
+      fail i entry (grind only (has_append seen [] i, ap (has i) splits, here)) there
+  walk_ends (_, _ ∷ _, _, is, _) _ _ _ _ = absurd (cc only (is))
+
+-- ---- What it finds
+
+mod _ {K V R : Type 0} (eq : K → K → Bool) (hash : K → State → State) (ask : R → R → Bool) (askhash : R → State → State)
+    (borrowed : K → R) (key : R) (entries : List (table-Entry K V)) (index : Rings) where
+  pub nothing_found : AreFiled hash entries index
+      → ((x y : R) → ask x y ≡ true → (state : State) → askhash x state ≡ askhash y state)
+      → ((x : K) (state : State) → askhash (borrowed x) state ≡ hash x state)
+      → (code : ℕ) → code ≡ hash_of askhash key
+      → Walks (against ask borrowed key) entries (index.list (code % index.rings)) none
+      → Fails (against ask borrowed key) (pairs_of entries)
+  nothing_found filed respects keeps code code_is walk i pair there =
+      let entry = entry_at entries i pair there in
+      let test = against ask borrowed key in
+      ap (λ it. test it.0) (sym entry.2) ∙ go entry.0 entry.1 (either (test entry.0.key))
+    where
+      test : K → Bool
+      test = against ask borrowed key
+      go : (entry : table-Entry K V) → get_elem? entries i ≡ some entry
+          → (test entry.key ≡ true) ⊎ (test entry.key ≡ false) → test entry.key ≡ false
+      go _ _ (inr fails) = fails
+      go entry here (inl passes) =
+          let facts = filed i entry here in
+          let same : entry.hash ≡ code =
+            facts.0 ∙ sym (ap (λ it. it.word) (respects key (borrowed entry.key) passes seed ∙ keeps entry.key seed))
+              ∙ sym code_is in
+          walk_ends test entries (index.list (code % index.rings)) walk i entry
+            (ap (λ h. has i (index.list (h % index.rings))) (sym same) ∙ facts.1)
+            here
+
+  pub one_found : AreApart eq entries
+      → IsEquivalence ask
+      → ((x y : K) → ask (borrowed x) (borrowed y) ≡ eq x y)
+      → (at : ℕ) (entry : table-Entry K V)
+      → at < length entries
+      → get_elem? entries at ≡ some entry
+      → against ask borrowed key entry.key ≡ true
+      → Passes (against ask borrowed key) (pairs_of entries) at
+  one_found apart laws keeps at entry inside there passes =
+      (omega only (inside, pairs_length entries), each)
+    where
+      test : K → Bool
+      test = against ask borrowed key
+      go : (i : ℕ) (other : table-Entry K V) → get_elem? entries i ≡ some other
+          → (i ≡ at) ⊎ (i ≢ at) → (test other.key ≡ true) ⊎ (test other.key ≡ false) → test other.key ≡ eqb i at
+      go i other here (inl same) _ =
+          let is : entry ≡ other = same_some (sym there ∙ ap (get_elem? entries) (sym same) ∙ here) in
+          ap (λ it. test it.key) (sym is) ∙ passes ∙ grind only (same)
+      go i other here (inr differs) (inr fails) = fails ∙ grind only (differs)
+      go i other here (inr differs) (inl also) =
+          let equal : eq entry.key other.key ≡ true =
+            sym (keeps entry.key other.key)
+              ∙ sym (laws.congr key (borrowed entry.key) (borrowed other.key) passes) ∙ also in
+          absurd (differs (sym (apart at i entry other there here equal)))
+      each : (i : ℕ) (pair : K × V) → get_elem? (pairs_of entries) i ≡ some pair → test pair.0 ≡ eqb i at
+      each i pair here =
+          let other = entry_at entries i pair here in
+          ap (λ it. test it.0) (sym other.2)
+            ∙ go i other.0 other.1 (elim (either (eqb i at)) [ inl yes_is ↦ inl (grind only (yes_is)) | inr no_is ↦ inr (grind only (no_is)) ])
+              (either (test other.0.key))
+
+  -- A key with another hash isn't the one.
+  pub other_hash : ((x y : R) → ask x y ≡ true → (state : State) → askhash x state ≡ askhash y state)
+      → ((x : K) (state : State) → askhash (borrowed x) state ≡ hash x state)
+      → (code : ℕ) → code ≡ hash_of askhash key
+      → (entry : table-Entry K V) → entry.hash ≡ hash_of hash entry.key
+      → ¬ (entry.hash ≡ code)
+      → against ask borrowed key entry.key ≡ false
+  other_hash respects keeps code code_is entry hash_is differs =
+      go (either (against ask borrowed key entry.key))
+    where
+      go : (against ask borrowed key entry.key ≡ true) ⊎ (against ask borrowed key entry.key ≡ false)
+          → against ask borrowed key entry.key ≡ false
+      go (inr fails) = fails
+      go (inl passes) =
+          absurd
+            (differs
+              (hash_is ∙ sym (ap (λ it. it.word) (respects key (borrowed entry.key) passes seed ∙ keeps entry.key seed))
+                ∙ sym code_is))

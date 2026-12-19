@@ -1,0 +1,113 @@
+-- Copyright 2026 The lru-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What callers of a cache need in their own proofs.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌-◌
+from Rattle.lru.specs.Pairs use Cache, find, promoted, put, shown, unless, value_of
+from native.List use take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+same_some : {A : Type 0} {x y : A} → some x ≡ some y → x ≡ y
+same_some {A} {x} {y} same = ap (λ o. elim o [ some it ↦ it | none ↦ x ]) same
+
+either : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+either true = inl refl
+either false = inr refl
+
+mod _ {K V : Type 0} where
+  -- Something holds of every pair. No method loses that, as long as it holds of what comes in.
+  abbrev pub Each : (P : K × V → Type 0) → List (K × V) → Type 0
+  Each _ [] = Unit
+  Each P (pair ∷ rest) = P pair × Each P rest
+
+  mod _ (P : K × V → Type 0) where
+    -- So it holds of a pair that is found, whose key passes the test.
+    pub each_find : (test : K → Bool) (pairs : List (K × V)) → Each P pairs
+        → (pair : K × V) → find test pairs ≡ some pair
+        → P pair × (test pair.0 ≡ true)
+    each_find _ [] _ _ is = absurd (cc only (is))
+    each_find test (first ∷ rest) (one, more) pair is =
+        elim (either (test first.0)) [
+          | inl passes ↦
+              let same = same_some (ap (λ b. cond b (some first) (find test rest)) (sym passes) ∙ is) in
+              (subst P same one, ap (λ it. test it.0) (sym same) ∙ passes)
+          | inr fails ↦
+              each_find test rest more pair (ap (λ b. cond b (some first) (find test rest)) (sym fails) ∙ is)
+        ]
+
+    -- The same for a method that gives only the value.
+    pub each_value : (test : K → Bool) (pairs : List (K × V)) → Each P pairs
+        → (value : V) → value_of (find test pairs) ≡ some value
+        → (key : K) × P (key, value) × (test key ≡ true)
+    each_value test pairs each value is = go (find test pairs) refl is
+      where
+        go : (found : Option (K × V)) → find test pairs ≡ found → value_of found ≡ some value
+            → (key : K) × P (key, value) × (test key ≡ true)
+        go none _ is = absurd (cc only (is))
+        go (some pair) found is =
+            let both = each_find test pairs each pair found in
+            (pair.0, subst (λ it. P (pair.0, it)) (same_some is) both.0, both.1)
+
+    pub each_unless : (test : K → Bool) (pairs : List (K × V)) → Each P pairs → Each P (unless test pairs)
+    each_unless _ [] _ = tt
+    each_unless test (first ∷ rest) (one, more) =
+        let others = each_unless test rest more in
+        elim (either (test first.0)) [
+          | inl passes ↦
+              subst (λ b. Each P (cond b (unless test rest) (first ∷ unless test rest))) (sym passes) others
+          | inr fails ↦
+              subst (λ b. Each P (cond b (unless test rest) (first ∷ unless test rest))) (sym fails) (one, others)
+        ]
+
+    pub each_take : (count : ℕ) (pairs : List (K × V)) → Each P pairs → Each P (take count pairs)
+    each_take zero _ _ = tt
+    each_take (suc _) [] _ = tt
+    each_take (suc count) (_ ∷ rest) (one, more) = (one, each_take count rest more)
+
+    -- After `get`, `get_key_value` and `promote`.
+    pub each_promoted : (test : K → Bool) (it : Cache K V) → Each P it.pairs → Each P (promoted test it).pairs
+    each_promoted test it each = go (find test it.pairs) refl
+      where
+        go : (found : Option (K × V)) → find test it.pairs ≡ found → Each P (shown found ++ unless test it.pairs)
+        go none _ = each_unless test it.pairs each
+        go (some pair) is = ((each_find test it.pairs each pair is).0, each_unless test it.pairs each)
+
+    -- After `put` and `push`. The cache may go on holding a key that is equal to the new one.
+    pub each_put : (eq : K → K → Bool) (key : K) (value : V) (it : Cache K V) → Each P it.pairs
+        → P (key, value) → ((other : K) → eq key other ≡ true → P (other, value))
+        → Each P (put eq key value it).pairs
+    each_put eq key value it each new equal = go (find (eq key) it.pairs) refl
+      where
+        go : (found : Option (K × V)) → find (eq key) it.pairs ≡ found
+            → Each P (elim found [
+              | some old ↦ (old.0, value) ∷ unless (eq key) it.pairs
+              | none ↦ (key, value) ∷ take (it.cap - 1) it.pairs
+            ])
+        go none _ = (new, each_take (it.cap - 1) it.pairs each)
+        go (some pair) is =
+            (equal pair.0 (each_find (eq key) it.pairs each pair is).1, each_unless (eq key) it.pairs each)
+
+  holds : (pairs : List (K × V)) → Each (λ _. Unit) pairs
+  holds [] = tt
+  holds (_ ∷ rest) = (tt, holds rest)
+
+  -- A key has the value that was put last, if it's equal to itself.
+  pub find_put : (eq : K → K → Bool) (key : K) (value : V) (it : Cache K V) → eq key key ≡ true
+      → value_of (find (eq key) (put eq key value it).pairs) ≡ some value
+  find_put eq key value it itself = go (find (eq key) it.pairs) refl
+    where
+      go : (found : Option (K × V)) → find (eq key) it.pairs ≡ found
+          → value_of (find (eq key) (elim found [
+            | some old ↦ (old.0, value) ∷ unless (eq key) it.pairs
+            | none ↦ (key, value) ∷ take (it.cap - 1) it.pairs
+          ]))
+            ≡ some value
+      go none _ = ap (λ b. value_of (cond b (some (key, value)) (find (eq key) (take (it.cap - 1) it.pairs)))) itself
+      go (some pair) is =
+          ap (λ b. value_of (cond b (some (pair.0, value)) (find (eq key) (unless (eq key) it.pairs))))
+            (each_find (λ _. Unit) (eq key) it.pairs (holds it.pairs) pair is).1

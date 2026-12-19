@@ -1,0 +1,738 @@
+-- Copyright 2026 The lru-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The methods of the cache.
+from RattleGenerated.Prelude use ThisTarget
+mod Cache {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌-◌, ◌<◌
+use Rattle.lru.crate.needs {𝓁} as needs
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_end, at_set_same, has_some
+from Rattle.lru.crate.proofs.Numbers use without_gone
+from Rattle.lru.crate.proofs.Picks use
+    none_picked, pairs_in, picked_changed, picked_more, picked_set, sound_apart, sound_back,
+    sound_first, sound_front, sound_last, sound_none, sound_removed, sound_size, sound_some
+from Rattle.lru.specs use
+    Cache, Fails, Finds, Lawful, Passes, Removes, Sound, Table, demoted, entered, find, first,
+    kept_to, knows, last, picked, popped, promoted, put, seen_pair, shown, unless, value_of,
+    with_value, without
+from Rattle.lru.types use Added, Entered, Evicted, Replaced
+from Rattle.std.specs.Collections.Query use against
+from native.Bool use ltb
+from native.List use
+    drop, get_elem?, length, length-take, lengths, set, take, take-take, take_of_length-le
+from std.Bool use Bool, cond, false, true
+from RattleOwnership.References use MutValue
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- A cache, from its table and its limit.
+abbrev of : {K V : Type 0} → Table K V → ℕ → Cache K V
+of table cap = record { pairs = pairs_in table; cap = cap }
+
+mod _ {K V : Type 0} (eq : K → K → Bool) (old : Table K V) (sound : Sound eq old) where
+  size : length (pairs_in old) ≡ length old.entries
+  size = sound_size eq old sound
+
+  -- What becomes of the cache when the table takes a step.
+  mod _ (cap : ℕ) (test : K → Bool) where
+    abbrev with_pairs : List (K × V) → Cache K V
+    with_pairs pairs = record { pairs = pairs; cap = cap }
+
+    to_front : (at : ℕ) (new : Table K V) → Passes test old.entries at
+        → new ≡ record { entries = old.entries; recent = at ∷ without at old.recent }
+        → of new cap ≡ promoted test (of old cap)
+    to_front at new passes is = ap (λ it. of it cap) is ∙ ap with_pairs (sound_front eq old sound test at passes)
+
+    to_back : (at : ℕ) (new : Table K V) → Passes test old.entries at
+        → new ≡ record { entries = old.entries; recent = without at old.recent ++ [ at ] }
+        → of new cap ≡ demoted test (of old cap)
+    to_back at new passes is = ap (λ it. of it cap) is ∙ ap with_pairs (sound_back eq old sound test at passes)
+
+    taken : (at : ℕ) (gone : K × V) (new : Table K V) → Passes test old.entries at → Removes at old gone new
+        → of new cap ≡ popped test (of old cap)
+    taken at gone new passes removes =
+        let facts = sound_some eq old sound test at gone passes removes.is in
+        ap with_pairs (sound_removed eq old sound at gone new removes ∙ sym facts.1)
+
+    -- Without the key, nothing changes.
+    front_same : Fails test old.entries → of old cap ≡ promoted test (of old cap)
+    front_same fails =
+        let facts = sound_none eq old sound test fails in
+        ap with_pairs (sym facts.1 ∙ ap (λ o. shown o ++ unless test (pairs_in old)) (sym facts.0))
+
+    back_same : Fails test old.entries → of old cap ≡ demoted test (of old cap)
+    back_same fails =
+        let facts = sound_none eq old sound test fails in
+        ap with_pairs
+          (sym facts.1 ∙ sym (append-nil (unless test (pairs_in old)))
+            ∙ ap (λ o. unless test (pairs_in old) ++ shown o) (sym facts.0))
+
+    popped_same : Fails test old.entries → of old cap ≡ popped test (of old cap)
+    popped_same fails = ap with_pairs (sym (sound_none eq old sound test fails).1)
+
+  -- Another pair in an entry that goes to the front.
+  front_changed : (at : ℕ) (pair : K × V) → at < length old.entries
+      → picked (set old.entries at pair) (at ∷ without at old.recent) ≡ pair ∷ picked old.entries (without at old.recent)
+  front_changed at pair inside =
+      ap (λ o. shown o ++ picked (set old.entries at pair) (without at old.recent))
+        (at_set_same old.entries at pair inside)
+        ∙ ap (λ rest. pair ∷ rest)
+          (picked_set old.entries at pair (without at old.recent) (without_gone at old.recent))
+
+pub impl-LruCache-K-V-laws-returns : needs.impl-LruCache-K-V-laws-returns-goal
+impl-LruCache-K-V-laws-returns g known =
+    let eq = g.K-PartialEq.eq in
+    let table = known.fields_of-self.table in
+    let sound = known.laws.ensures.value in
+    subst (Lawful eq) (sym known.fields_of-self.is)
+      (record {
+        room = known.invariant_of-self.room;
+        fits = omega only (known.invariant_of-self.fits, size eq table sound);
+        apart = sound_apart eq table sound;
+      })
+
+pub impl-LruCache-K-V-len-returns : needs.impl-LruCache-K-V-len-returns-goal
+impl-LruCache-K-V-len-returns g known =
+    known.len.ensures.value ∙ sym (size g.K-PartialEq.eq known.fields_of-self.table known.laws.ensures.value)
+      ∙ ap (λ it. length it.pairs) (sym known.fields_of-self.is)
+
+-- ---- Looking up
+
+pub impl-LruCache-K-V-get_key_value-returns : needs.impl-LruCache-K-V-get_key_value-returns-goal
+impl-LruCache-K-V-get_key_value-returns g known =
+    let table = known.fields_of-self.table in
+    let test = against g.Q-PartialEq.eq g.K-Borrow.borrowed known.args.key in
+    let sound = known.laws.ensures.value in
+    elim known.match-locate.branch [
+      | inl way ↦
+          let at = way.in-Some.field-0 in
+          let passes = subst (Finds test table.entries) way.in-Some.is known.locate.ensures.value in
+          let there = ap (λ it. get_elem? it.entries at) (sym way.touch.ensures.value) ∙ way.pair.ensures.value in
+          ap (λ it. elim it [ some pair ↦ some (seen_pair pair) | none ↦ none ]) way.value-is
+            ∙ sym (sound_some g.K-PartialEq.eq table sound test at (seen_pair way.pair.result) passes there).0
+            ∙ ap (λ it. find test it.pairs) (sym known.fields_of-self.is)
+      | inr way ↦
+          let fails = subst (Finds test table.entries) way.in-None.is known.locate.ensures.value in
+          ap (λ it. elim it [ some pair ↦ some (seen_pair pair) | none ↦ none ]) way.value-is
+            ∙ sym (sound_none g.K-PartialEq.eq table sound test fails).0
+            ∙ ap (λ it. find test it.pairs) (sym known.fields_of-self.is)
+    ]
+
+pub impl-LruCache-K-V-get_key_value-returns-clause-after
+    : needs.impl-LruCache-K-V-get_key_value-returns-clause-after-goal
+impl-LruCache-K-V-get_key_value-returns-clause-after g known =
+    let eq = g.K-PartialEq.eq in
+    let table = known.fields_of-self.table in
+    let cap = known.fields_of-self.cap in
+    let test = against g.Q-PartialEq.eq g.K-Borrow.borrowed known.args.key in
+    let sound = known.laws.ensures.value in
+    known.end-self
+      ∙ elim known.match-locate.branch [
+        | inl way ↦
+            ap (λ it. of it cap) way.self-table-is
+              ∙ to_front eq table sound cap test way.in-Some.field-0 way.borrow-touch.new
+                (subst (Finds test table.entries) way.in-Some.is known.locate.ensures.value) way.touch.ensures.value
+        | inr way ↦
+            ap (λ it. of it cap) way.self-table-is
+              ∙ front_same eq table sound cap test
+                (subst (Finds test table.entries) way.in-None.is known.locate.ensures.value)
+      ]
+      ∙ ap (promoted test) (sym known.fields_of-self.is)
+
+pub impl-LruCache-K-V-promote-returns-clause-after : needs.impl-LruCache-K-V-promote-returns-clause-after-goal
+impl-LruCache-K-V-promote-returns-clause-after g known =
+    let eq = g.K-PartialEq.eq in
+    let table = known.fields_of-self.table in
+    let cap = known.fields_of-self.cap in
+    let test = against g.Q-PartialEq.eq g.K-Borrow.borrowed known.args.key in
+    let sound = known.laws.ensures.value in
+    known.end-self
+      ∙ elim known.match-locate.branch [
+        | inl way ↦
+            ap (λ it. of it cap) way.self-table-is
+              ∙ to_front eq table sound cap test way.in-Some.field-0 way.borrow-touch.new
+                (subst (Finds test table.entries) way.in-Some.is known.locate.ensures.value) way.touch.ensures.value
+        | inr way ↦
+            ap (λ it. of it cap) way.self-table-is
+              ∙ front_same eq table sound cap test
+                (subst (Finds test table.entries) way.in-None.is known.locate.ensures.value)
+      ]
+      ∙ ap (promoted test) (sym known.fields_of-self.is)
+
+pub impl-LruCache-K-V-demote-returns-clause-after : needs.impl-LruCache-K-V-demote-returns-clause-after-goal
+impl-LruCache-K-V-demote-returns-clause-after g known =
+    let eq = g.K-PartialEq.eq in
+    let table = known.fields_of-self.table in
+    let cap = known.fields_of-self.cap in
+    let test = against g.Q-PartialEq.eq g.K-Borrow.borrowed known.args.key in
+    let sound = known.laws.ensures.value in
+    known.end-self
+      ∙ elim known.match-locate.branch [
+        | inl way ↦
+            ap (λ it. of it cap) way.self-table-is
+              ∙ to_back eq table sound cap test way.in-Some.field-0 way.borrow-demote.new
+                (subst (Finds test table.entries) way.in-Some.is known.locate.ensures.value) way.demote.ensures.value
+        | inr way ↦
+            ap (λ it. of it cap) way.self-table-is
+              ∙ back_same eq table sound cap test
+                (subst (Finds test table.entries) way.in-None.is known.locate.ensures.value)
+      ]
+      ∙ ap (demoted test) (sym known.fields_of-self.is)
+
+-- Whether the key is known.
+known_yes : {K V : Type 0} (eq : K → K → Bool) (table : Table K V) → Sound eq table → (test : K → Bool) (at : ℕ)
+    → Passes test table.entries at → true ≡ knows test (pairs_in table)
+known_yes eq table sound test at passes =
+    let there = has_some table.entries at passes.0 in
+    sym (sound_some eq table sound test at there.0 passes there.1).2
+
+pub impl-LruCache-K-V-promote-returns : needs.impl-LruCache-K-V-promote-returns-goal
+impl-LruCache-K-V-promote-returns g known =
+    let eq = g.K-PartialEq.eq in
+    let table = known.fields_of-self.table in
+    let test = against g.Q-PartialEq.eq g.K-Borrow.borrowed known.args.key in
+    let sound = known.laws.ensures.value in
+    elim known.match-locate.branch [
+      | inl way ↦
+          way.value-is
+            ∙ known_yes eq table sound test way.in-Some.field-0
+              (subst (Finds test table.entries) way.in-Some.is known.locate.ensures.value)
+      | inr way ↦
+          way.value-is
+            ∙ sym (sound_none eq table sound test
+              (subst (Finds test table.entries) way.in-None.is known.locate.ensures.value)).2
+    ]
+      ∙ ap (λ it. knows test it.pairs) (sym known.fields_of-self.is)
+
+pub impl-LruCache-K-V-demote-returns : needs.impl-LruCache-K-V-demote-returns-goal
+impl-LruCache-K-V-demote-returns g known =
+    let eq = g.K-PartialEq.eq in
+    let table = known.fields_of-self.table in
+    let test = against g.Q-PartialEq.eq g.K-Borrow.borrowed known.args.key in
+    let sound = known.laws.ensures.value in
+    elim known.match-locate.branch [
+      | inl way ↦
+          way.value-is
+            ∙ known_yes eq table sound test way.in-Some.field-0
+              (subst (Finds test table.entries) way.in-Some.is known.locate.ensures.value)
+      | inr way ↦
+          way.value-is
+            ∙ sym (sound_none eq table sound test
+              (subst (Finds test table.entries) way.in-None.is known.locate.ensures.value)).2
+    ]
+      ∙ ap (λ it. knows test it.pairs) (sym known.fields_of-self.is)
+
+pub impl-LruCache-K-V-contains-returns : needs.impl-LruCache-K-V-contains-returns-goal
+impl-LruCache-K-V-contains-returns g known =
+    let eq = g.K-PartialEq.eq in
+    let table = known.fields_of-self.table in
+    let test = against g.Q-PartialEq.eq g.K-Borrow.borrowed known.args.key in
+    let sound = known.laws.ensures.value in
+    known.is_some.ensures.value ∙ go eq table sound test known.locate.result known.locate.ensures.value
+      ∙ ap (λ it. knows test it.pairs) (sym known.fields_of-self.is)
+  where
+    go : {K V : Type 0} (eq : K → K → Bool) (table : Table K V) → Sound eq table → (test : K → Bool)
+        → (found : Option ℕ) → Finds test table.entries found
+        → elim found [ some _ ↦ true | none ↦ false ] ≡ knows test (pairs_in table)
+    go eq table sound test (some at) passes = known_yes eq table sound test at passes
+    go eq table sound test none fails = sym (sound_none eq table sound test fails).2
+
+pub impl-LruCache-K-V-peek-returns : needs.impl-LruCache-K-V-peek-returns-goal
+impl-LruCache-K-V-peek-returns g known =
+    let table = known.fields_of-self.table in
+    let test = against g.Q-PartialEq.eq g.K-Borrow.borrowed known.args.key in
+    let sound = known.laws.ensures.value in
+    elim known.match-locate.branch [
+      | inl way ↦
+          let passes = subst (Finds test table.entries) way.in-Some.is known.locate.ensures.value in
+          ap (λ it. elim it [ some value ↦ some value.now | none ↦ none ]) way.value-is
+            ∙ ap value_of
+              (sym (sound_some g.K-PartialEq.eq table sound test way.in-Some.field-0
+                (seen_pair way.pair-value.result) passes way.pair-value.ensures.value).0)
+      | inr way ↦
+          ap (λ it. elim it [ some value ↦ some value.now | none ↦ none ]) way.value-is
+            ∙ ap value_of
+              (sym (sound_none g.K-PartialEq.eq table sound test
+                (subst (Finds test table.entries) way.in-None.is known.locate.ensures.value)).0)
+    ]
+      ∙ ap (λ it. value_of (find test it.pairs)) (sym known.fields_of-self.is)
+
+-- ---- Lending a value
+
+pub impl-LruCache-K-V-peek_mut-returns : needs.impl-LruCache-K-V-peek_mut-returns-goal
+impl-LruCache-K-V-peek_mut-returns g known =
+    let eq = g.K-PartialEq.eq in
+    let table = known.fields_of-self.table in
+    let cap = known.fields_of-self.cap in
+    let test = against g.Q-PartialEq.eq g.K-Borrow.borrowed known.args.key in
+    let sound = known.laws.ensures.value in
+    let before = known.fields_of-self.is in
+    let Goal : Option (MutValue g.V.Value) → Type 0 = λ result.
+      elim result [
+        | some value ↦
+            (stored : g.K.Value) × (find test known.args.self.old.pairs ≡ some (stored, value.old))
+            × (known.args.self.new
+              ≡ record {
+                pairs = with_value test value.new known.args.self.old.pairs;
+                cap = known.args.self.old.cap;
+              })
+        | none ↦ (find test known.args.self.old.pairs ≡ none) × (known.args.self.new ≡ known.args.self.old)
+      ] in
+    elim known.match-locate.branch [
+      | inl way ↦
+          let at = way.in-Some.field-0 in
+          let lent = way.value_mut.ensures.value in
+          let value = way.value_mut.result in
+          let passes = subst (Finds test table.entries) way.in-Some.is known.locate.ensures.value in
+          let facts = sound_some eq table sound test at (lent.0, value.old) passes lent.1 in
+          let found : find test known.args.self.old.pairs ≡ some (lent.0, value.old) =
+            ap (λ it. find test it.pairs) before ∙ facts.0 in
+          let after : known.args.self.new
+              ≡ record {
+                pairs = with_value test value.new known.args.self.old.pairs;
+                cap = known.args.self.old.cap;
+              } =
+            known.end-self ∙ ap (λ it. of it cap) (way.self-table-is ∙ lent.2)
+              ∙ ap (with_pairs eq table sound cap test)
+                (picked_changed test table.entries at lent.0 value.old value.new passes lent.1 table.recent sound.inside)
+              ∙ ap (λ it. record { pairs = with_value test value.new it.pairs; cap = it.cap }) (sym before) in
+          subst Goal (sym way.value-is) (lent.0, found, after)
+      | inr way ↦
+          let fails = subst (Finds test table.entries) way.in-None.is known.locate.ensures.value in
+          let facts = sound_none eq table sound test fails in
+          let found : find test known.args.self.old.pairs ≡ none = ap (λ it. find test it.pairs) before ∙ facts.0 in
+          let after : known.args.self.new ≡ known.args.self.old =
+            known.end-self ∙ ap (λ it. of it cap) way.self-table-is ∙ sym before in
+          subst Goal (sym way.value-is) (found, after)
+    ]
+
+pub impl-LruCache-K-V-get_mut-returns : needs.impl-LruCache-K-V-get_mut-returns-goal
+impl-LruCache-K-V-get_mut-returns g known =
+    let eq = g.K-PartialEq.eq in
+    let table = known.fields_of-self.table in
+    let cap = known.fields_of-self.cap in
+    let test = against g.Q-PartialEq.eq g.K-Borrow.borrowed known.args.key in
+    let sound = known.laws.ensures.value in
+    let before = known.fields_of-self.is in
+    let Goal : Option (MutValue g.V.Value) → Type 0 = λ result.
+      elim result [
+        | some value ↦
+            (stored : g.K.Value) × (find test known.args.self.old.pairs ≡ some (stored, value.old))
+            × (known.args.self.new
+              ≡ record {
+                pairs = (stored, value.new) ∷ unless test known.args.self.old.pairs;
+                cap = known.args.self.old.cap;
+              })
+        | none ↦ (find test known.args.self.old.pairs ≡ none) × (known.args.self.new ≡ known.args.self.old)
+      ] in
+    elim known.match-locate.branch [
+      | inl way ↦
+          let at = way.in-Some.field-0 in
+          let lent = way.value_mut.ensures.value in
+          let value = way.value_mut.result in
+          let passes = subst (Finds test table.entries) way.in-Some.is known.locate.ensures.value in
+          let there = ap (λ it. get_elem? it.entries at) (sym way.touch.ensures.value) ∙ lent.1 in
+          let facts = sound_some eq table sound test at (lent.0, value.old) passes there in
+          let found : find test known.args.self.old.pairs ≡ some (lent.0, value.old) =
+            ap (λ it. find test it.pairs) before ∙ facts.0 in
+          let after : known.args.self.new
+              ≡ record {
+                pairs = (lent.0, value.new) ∷ unless test known.args.self.old.pairs;
+                cap = known.args.self.old.cap;
+              } =
+            known.end-self ∙ ap (λ it. of it cap) (way.self-table-is ∙ lent.2)
+              ∙ ap (λ it. of (record { entries = set it.entries at (lent.0, value.new); recent = it.recent }) cap)
+                way.touch.ensures.value
+              ∙ ap (with_pairs eq table sound cap test)
+                (front_changed eq table sound at (lent.0, value.new) passes.0
+                  ∙ ap (λ rest. (lent.0, value.new) ∷ rest) (sym facts.1))
+              ∙ ap (λ it. record { pairs = (lent.0, value.new) ∷ unless test it.pairs; cap = it.cap }) (sym before) in
+          subst Goal (sym way.value-is) (lent.0, found, after)
+      | inr way ↦
+          let fails = subst (Finds test table.entries) way.in-None.is known.locate.ensures.value in
+          let facts = sound_none eq table sound test fails in
+          let found : find test known.args.self.old.pairs ≡ none = ap (λ it. find test it.pairs) before ∙ facts.0 in
+          let after : known.args.self.new ≡ known.args.self.old =
+            known.end-self ∙ ap (λ it. of it cap) way.self-table-is ∙ sym before in
+          subst Goal (sym way.value-is) (found, after)
+    ]
+
+-- ---- Both ends
+
+pub impl-LruCache-K-V-peek_lru-pair-requires : needs.impl-LruCache-K-V-peek_lru-pair-requires-goal
+impl-LruCache-K-V-peek_lru-pair-requires g known =
+    (sound_last g.K-PartialEq.eq known.fields_of-self.table known.laws.ensures.value known.in-Some.field-0
+      (sym known.oldest.ensures.value ∙ known.in-Some.is)).0
+
+pub impl-LruCache-K-V-peek_mru-pair-requires : needs.impl-LruCache-K-V-peek_mru-pair-requires-goal
+impl-LruCache-K-V-peek_mru-pair-requires g known =
+    (sound_first g.K-PartialEq.eq known.fields_of-self.table known.laws.ensures.value known.in-Some.field-0
+      (sym known.newest.ensures.value ∙ known.in-Some.is)).0
+
+pub impl-LruCache-K-V-pop_lru-remove-requires : needs.impl-LruCache-K-V-pop_lru-remove-requires-goal
+impl-LruCache-K-V-pop_lru-remove-requires g known =
+    (sound_last g.K-PartialEq.eq known.fields_of-self.table known.laws.ensures.value known.in-Some.field-0
+      (sym known.oldest.ensures.value ∙ known.in-Some.is)).0
+
+pub impl-LruCache-K-V-pop_mru-remove-requires : needs.impl-LruCache-K-V-pop_mru-remove-requires-goal
+impl-LruCache-K-V-pop_mru-remove-requires g known =
+    (sound_first g.K-PartialEq.eq known.fields_of-self.table known.laws.ensures.value known.in-Some.field-0
+      (sym known.newest.ensures.value ∙ known.in-Some.is)).0
+
+-- No last number, no pairs.
+no_pairs : {K V : Type 0} (table : Table K V) → last table.recent ≡ none → pairs_in table ≡ []
+no_pairs table is = ap (picked table.entries) (none_picked table.entries table.recent is)
+
+pub impl-LruCache-K-V-peek_lru-returns : needs.impl-LruCache-K-V-peek_lru-returns-goal
+impl-LruCache-K-V-peek_lru-returns g known =
+    let table = known.fields_of-self.table in
+    elim known.match-oldest.branch [
+      | inl way ↦
+          ap (λ it. elim it [ some pair ↦ some (seen_pair pair) | none ↦ none ]) way.value-is
+            ∙ sym way.pair.ensures.value
+            ∙ sym (sound_last g.K-PartialEq.eq table known.laws.ensures.value way.in-Some.field-0
+              (sym known.oldest.ensures.value ∙ way.in-Some.is)).1
+      | inr way ↦
+          ap (λ it. elim it [ some pair ↦ some (seen_pair pair) | none ↦ none ]) way.value-is
+            ∙ ap last (sym (no_pairs table (sym known.oldest.ensures.value ∙ way.in-None.is)))
+    ]
+      ∙ ap (λ it. last it.pairs) (sym known.fields_of-self.is)
+
+pub impl-LruCache-K-V-pop_lru-returns : needs.impl-LruCache-K-V-pop_lru-returns-goal
+impl-LruCache-K-V-pop_lru-returns g known =
+    let table = known.fields_of-self.table in
+    elim known.match-oldest.branch [
+      | inl way ↦
+          way.value-is ∙ sym way.remove.ensures.value.is
+            ∙ sym (sound_last g.K-PartialEq.eq table known.laws.ensures.value way.in-Some.field-0
+              (sym known.oldest.ensures.value ∙ way.in-Some.is)).1
+      | inr way ↦
+          way.value-is ∙ ap last (sym (no_pairs table (sym known.oldest.ensures.value ∙ way.in-None.is)))
+    ]
+      ∙ ap (λ it. last it.pairs) (sym known.fields_of-self.is)
+
+pub impl-LruCache-K-V-pop_lru-returns-clause-after : needs.impl-LruCache-K-V-pop_lru-returns-clause-after-goal
+impl-LruCache-K-V-pop_lru-returns-clause-after g known =
+    let eq = g.K-PartialEq.eq in
+    let table = known.fields_of-self.table in
+    let cap = known.fields_of-self.cap in
+    let sound = known.laws.ensures.value in
+    known.end-self
+      ∙ elim known.match-oldest.branch [
+        | inl way ↦
+            let at = way.in-Some.field-0 in
+            ap (λ it. of it cap) way.self-table-is
+              ∙ ap (λ pairs. record { pairs = pairs; cap = cap })
+                (sound_removed eq table sound at way.remove.result way.borrow-remove.new way.remove.ensures.value
+                  ∙ (sound_last eq table sound at (sym known.oldest.ensures.value ∙ way.in-Some.is)).2)
+        | inr way ↦
+            let none_there = no_pairs table (sym known.oldest.ensures.value ∙ way.in-None.is) in
+            ap (λ it. of it cap) way.self-table-is
+              ∙ ap (λ pairs. record { pairs = pairs; cap = cap })
+                (none_there ∙ ap (λ pairs. take (length pairs - 1) pairs) (sym none_there))
+      ]
+      ∙ ap (λ it. kept_to (length it.pairs - 1) it.cap it.pairs) (sym known.fields_of-self.is)
+
+pub impl-LruCache-K-V-pop_mru-returns-clause-after : needs.impl-LruCache-K-V-pop_mru-returns-clause-after-goal
+impl-LruCache-K-V-pop_mru-returns-clause-after g known =
+    let eq = g.K-PartialEq.eq in
+    let table = known.fields_of-self.table in
+    let cap = known.fields_of-self.cap in
+    let sound = known.laws.ensures.value in
+    known.end-self
+      ∙ elim known.match-newest.branch [
+        | inl way ↦
+            let at = way.in-Some.field-0 in
+            ap (λ it. of it cap) way.self-table-is
+              ∙ ap (λ pairs. record { pairs = pairs; cap = cap })
+                (sound_removed eq table sound at way.remove.result way.borrow-remove.new way.remove.ensures.value
+                  ∙ (sound_first eq table sound at (sym known.newest.ensures.value ∙ way.in-Some.is)).2)
+        | inr way ↦
+            let nothing = no_first table.recent (sym known.newest.ensures.value ∙ way.in-None.is) in
+            let none_there = ap (picked table.entries) nothing in
+            ap (λ it. of it cap) way.self-table-is
+              ∙ ap (λ pairs. record { pairs = pairs; cap = cap }) (none_there ∙ ap (drop 1) (sym none_there))
+      ]
+      ∙ ap (λ it. record { pairs = drop 1 it.pairs; cap = it.cap }) (sym known.fields_of-self.is)
+  where
+    no_first : (recent : List ℕ) → first recent ≡ none → recent ≡ []
+    no_first [] _ = refl
+    no_first (_ ∷ _) is = absurd (cc only (is))
+
+-- ---- Taking a pair out by its key
+
+pub impl-LruCache-K-V-pop_entry-returns : needs.impl-LruCache-K-V-pop_entry-returns-goal
+impl-LruCache-K-V-pop_entry-returns g known =
+    let eq = g.K-PartialEq.eq in
+    let table = known.fields_of-self.table in
+    let test = against g.Q-PartialEq.eq g.K-Borrow.borrowed known.args.key in
+    let sound = known.laws.ensures.value in
+    elim known.match-locate.branch [
+      | inl way ↦
+          way.value-is
+            ∙ sym (sound_some eq table sound test way.in-Some.field-0 way.remove.result
+              (subst (Finds test table.entries) way.in-Some.is known.locate.ensures.value)
+              way.remove.ensures.value.is).0
+      | inr way ↦
+          way.value-is
+            ∙ sym (sound_none eq table sound test
+              (subst (Finds test table.entries) way.in-None.is known.locate.ensures.value)).0
+    ]
+      ∙ ap (λ it. find test it.pairs) (sym known.fields_of-self.is)
+
+pub impl-LruCache-K-V-pop_entry-returns-clause-after : needs.impl-LruCache-K-V-pop_entry-returns-clause-after-goal
+impl-LruCache-K-V-pop_entry-returns-clause-after g known =
+    let eq = g.K-PartialEq.eq in
+    let table = known.fields_of-self.table in
+    let cap = known.fields_of-self.cap in
+    let test = against g.Q-PartialEq.eq g.K-Borrow.borrowed known.args.key in
+    let sound = known.laws.ensures.value in
+    known.end-self
+      ∙ elim known.match-locate.branch [
+        | inl way ↦
+            ap (λ it. of it cap) way.self-table-is
+              ∙ taken eq table sound cap test way.in-Some.field-0 way.remove.result way.borrow-remove.new
+                (subst (Finds test table.entries) way.in-Some.is known.locate.ensures.value) way.remove.ensures.value
+        | inr way ↦
+            ap (λ it. of it cap) way.self-table-is
+              ∙ popped_same eq table sound cap test
+                (subst (Finds test table.entries) way.in-None.is known.locate.ensures.value)
+      ]
+      ∙ ap (popped test) (sym known.fields_of-self.is)
+
+-- ---- Putting a pair in
+
+mod _ {K V : Type 0} (eq : K → K → Bool) (old : Table K V) (sound : Sound eq old) (cap : ℕ) (key : K) (value : V) where
+  -- What `entered` and `put` are, from what the search found.
+  abbrev answer : Option (K × V) → Entered K V
+  answer found =
+      elim found [
+        | some pair ↦ Replaced key pair.1
+        | none ↦
+            cond (ltb (length (pairs_in old)) cap) Added
+              (elim (last (pairs_in old)) [ some pair ↦ Evicted pair.0 pair.1 | none ↦ Added ])
+      ]
+
+  abbrev after : List (K × V) → Option (K × V) → Cache K V
+  after rest found = record {
+    pairs = elim found [
+        | some pair ↦ (pair.0, value) ∷ rest
+        | none ↦ (key, value) ∷ take (cap - 1) (pairs_in old)
+      ];
+    cap = cap;
+  }
+
+  abbrev Did : Entered K V → Table K V → Type 0
+  Did result new =
+      (result ≡ entered eq key (of old cap)) × (of new cap ≡ put eq key value (of old cap))
+
+  replaced : (at : ℕ) (stored : K) (before : V) → Passes (eq key) old.entries at
+      → get_elem? old.entries at ≡ some (stored, before)
+      → Did (Replaced key before)
+        (record { entries = set old.entries at (stored, value); recent = at ∷ without at old.recent })
+  replaced at stored before passes there =
+      let facts = sound_some eq old sound (eq key) at (stored, before) passes there in
+      (ap answer (sym facts.0),
+        ap (λ pairs. record { pairs = pairs; cap = cap })
+            (front_changed eq old sound at (stored, value) passes.0
+              ∙ ap (λ rest. (stored, value) ∷ rest) (sym facts.1))
+          ∙ ap (after (unless (eq key) (pairs_in old))) (sym facts.0))
+
+  added : Fails (eq key) old.entries → length old.entries < cap
+      → Did Added (record { entries = old.entries ++ [ (key, value) ]; recent = length old.entries ∷ old.recent })
+  added fails low =
+      let facts = sound_none eq old sound (eq key) fails in
+      let count = size eq old sound in
+      let below : ltb (length (pairs_in old)) cap ≡ true = grind only (count, low) in
+      let all : take (cap - 1) (pairs_in old) ≡ pairs_in old =
+        take_of_length-le (pairs_in old) (omega only (count, low)) in
+      (sym (ap answer facts.0
+        ∙ ap (λ b. cond b Added (elim (last (pairs_in old)) [ some pair ↦ Evicted pair.0 pair.1 | none ↦ Added ])) below),
+        ap (λ pairs. record { pairs = pairs; cap = cap })
+            (ap (λ o. shown o ++ picked (old.entries ++ [ (key, value) ]) old.recent) (at_end old.entries (key, value))
+              ∙ ap (λ rest. (key, value) ∷ rest) (picked_more old.entries (key, value) old.recent sound.inside ∙ sym all))
+          ∙ ap (after (unless (eq key) (pairs_in old))) (sym facts.0))
+
+  evicted : Fails (eq key) old.entries → length old.entries ≡ cap → (at : ℕ) (gone : K × V)
+      → last old.recent ≡ some at → get_elem? old.entries at ≡ some gone
+      → Did (Evicted gone.0 gone.1)
+        (record { entries = set old.entries at (key, value); recent = at ∷ without at old.recent })
+  evicted fails full at gone is there =
+      let facts = sound_none eq old sound (eq key) fails in
+      let count = size eq old sound in
+      let ends = sound_last eq old sound at is in
+      let over : ltb (length (pairs_in old)) cap ≡ false = grind only (count, full) in
+      let same : length (pairs_in old) - 1 ≡ cap - 1 = omega only (count, full) in
+      (sym (ap answer facts.0
+        ∙ ap (λ b. cond b Added (elim (last (pairs_in old)) [ some pair ↦ Evicted pair.0 pair.1 | none ↦ Added ])) over
+        ∙ ap (λ o. elim o [ some pair ↦ Evicted pair.0 pair.1 | none ↦ Added ]) (ends.1 ∙ there)),
+        ap (λ pairs. record { pairs = pairs; cap = cap })
+            (front_changed eq old sound at (key, value) ends.0
+              ∙ ap (λ rest. (key, value) ∷ rest) (ends.2 ∙ ap (λ n. take n (pairs_in old)) same))
+          ∙ ap (after (unless (eq key) (pairs_in old))) (sym facts.0))
+
+-- The numbers are all there, and there is one.
+some_last : {K V : Type 0} (eq : K → K → Bool) (old : Table K V) → Sound eq old → 0 < length old.entries
+    → last old.recent ≢ none
+some_last eq old sound low is = omega only (ap length (no_pairs old is), size eq old sound, low, lengths)
+
+pub impl-LruCache-K-V-enter-returns-in-Some : needs.impl-LruCache-K-V-enter-returns-in-Some-goal
+impl-LruCache-K-V-enter-returns-in-Some g known =
+    let eq = g.K-PartialEq.eq in
+    let table = known.fields_of-self.table in
+    let cap = known.fields_of-self.cap in
+    let sound = known.laws.ensures.value in
+    let at = known.in-Some.field-0 in
+    let lent = known.value_mut.ensures.value in
+    let passes = subst (Finds (eq known.args.key) table.entries) known.in-Some.is known.find.ensures.value in
+    let did = replaced eq table sound cap known.args.key known.args.value at lent.0 known.value_mut.result.old passes
+      lent.1 in
+    ap (Replaced known.args.key) known.replace-old.ensures.value ∙ did.0
+      ∙ ap (entered eq known.args.key) (sym known.fields_of-self.is)
+
+pub impl-LruCache-K-V-enter-returns-in-Some-clause-after : needs.impl-LruCache-K-V-enter-returns-in-Some-clause-after-goal
+impl-LruCache-K-V-enter-returns-in-Some-clause-after g known =
+    let eq = g.K-PartialEq.eq in
+    let table = known.fields_of-self.table in
+    let cap = known.fields_of-self.cap in
+    let sound = known.laws.ensures.value in
+    let at = known.in-Some.field-0 in
+    let lent = known.value_mut.ensures.value in
+    let passes = subst (Finds (eq known.args.key) table.entries) known.in-Some.is known.find.ensures.value in
+    let did = replaced eq table sound cap known.args.key known.args.value at lent.0 known.value_mut.result.old passes
+      lent.1 in
+    known.end-self
+      ∙ ap (λ it. of it cap)
+        (known.touch.ensures.value
+          ∙ ap (λ it. record { entries = it.entries; recent = at ∷ without at it.recent })
+            (lent.2
+              ∙ ap (λ v. record { entries = set table.entries at (lent.0, v); recent = table.recent })
+                known.replace-old.ensures.unnamed-2))
+      ∙ did.1 ∙ ap (put eq known.args.key known.args.value) (sym known.fields_of-self.is)
+
+pub impl-LruCache-K-V-enter-returns-then-len-get : needs.impl-LruCache-K-V-enter-returns-then-len-get-goal
+impl-LruCache-K-V-enter-returns-then-len-get g known =
+    let eq = g.K-PartialEq.eq in
+    let table = known.fields_of-self.table in
+    let cap = known.fields_of-self.cap in
+    let sound = known.laws.ensures.value in
+    let fails = subst (Finds (eq known.args.key) table.entries) known.in-None.is known.find.ensures.value in
+    let low : length table.entries < cap =
+      omega only (known.len.ensures.value, known.get.ensures.value.0, known.if-len-get.is) in
+    let did = added eq table sound cap known.args.key known.args.value fails low in
+    did.0 ∙ ap (entered eq known.args.key) (sym known.fields_of-self.is)
+
+pub impl-LruCache-K-V-enter-returns-then-len-get-clause-after : needs.impl-LruCache-K-V-enter-returns-then-len-get-clause-after-goal
+impl-LruCache-K-V-enter-returns-then-len-get-clause-after g known =
+    let eq = g.K-PartialEq.eq in
+    let table = known.fields_of-self.table in
+    let cap = known.fields_of-self.cap in
+    let sound = known.laws.ensures.value in
+    let fails = subst (Finds (eq known.args.key) table.entries) known.in-None.is known.find.ensures.value in
+    let low : length table.entries < cap =
+      omega only (known.len.ensures.value, known.get.ensures.value.0, known.if-len-get.is) in
+    let did = added eq table sound cap known.args.key known.args.value fails low in
+    known.end-self ∙ ap (λ it. of it cap) known.insert.ensures.value ∙ did.1
+      ∙ ap (put eq known.args.key known.args.value) (sym known.fields_of-self.is)
+
+pub impl-LruCache-K-V-enter-replace-key-requires-clause-unnamed-1
+    : needs.impl-LruCache-K-V-enter-replace-key-requires-clause-unnamed-1-goal
+impl-LruCache-K-V-enter-replace-key-requires-clause-unnamed-1 g known =
+    (sound_last g.K-PartialEq.eq known.fields_of-self.table known.laws.ensures.value known.in-Some-oldest.field-0
+      (sym known.oldest.ensures.value ∙ known.in-Some-oldest.is)).0
+
+pub impl-LruCache-K-V-enter-unreachable!abort-allowed : needs.impl-LruCache-K-V-enter-unreachable!abort-allowed-goal
+impl-LruCache-K-V-enter-unreachable!abort-allowed g known _ =
+    let table = known.fields_of-self.table in
+    let low : 0 < length table.entries =
+      omega only
+        (known.len.ensures.value, known.get.ensures.value.0, known.if-len-get.is, known.invariant_of-self.room) in
+    absurd (some_last g.K-PartialEq.eq table known.laws.ensures.value low
+      (sym known.oldest.ensures.value ∙ known.in-None-oldest.is))
+
+pub impl-LruCache-K-V-enter-returns : needs.impl-LruCache-K-V-enter-returns-goal
+impl-LruCache-K-V-enter-returns g known =
+    let eq = g.K-PartialEq.eq in
+    let table = known.fields_of-self.table in
+    let cap = known.fields_of-self.cap in
+    let sound = known.laws.ensures.value in
+    let fails = subst (Finds (eq known.args.key) table.entries) known.in-None.is known.find.ensures.value in
+    let full : length table.entries ≡ cap =
+      omega only
+        (known.len.ensures.value, known.get.ensures.value.0, known.if-len-get.is, known.invariant_of-self.fits) in
+    let did = evicted eq table sound cap known.args.key known.args.value fails full known.in-Some-oldest.field-0
+      known.replace-key.result (sym known.oldest.ensures.value ∙ known.in-Some-oldest.is)
+      known.replace-key.ensures.value in
+    did.0 ∙ ap (entered eq known.args.key) (sym known.fields_of-self.is)
+
+pub impl-LruCache-K-V-enter-returns-clause-after : needs.impl-LruCache-K-V-enter-returns-clause-after-goal
+impl-LruCache-K-V-enter-returns-clause-after g known =
+    let eq = g.K-PartialEq.eq in
+    let table = known.fields_of-self.table in
+    let cap = known.fields_of-self.cap in
+    let sound = known.laws.ensures.value in
+    let fails = subst (Finds (eq known.args.key) table.entries) known.in-None.is known.find.ensures.value in
+    let full : length table.entries ≡ cap =
+      omega only
+        (known.len.ensures.value, known.get.ensures.value.0, known.if-len-get.is, known.invariant_of-self.fits) in
+    let did = evicted eq table sound cap known.args.key known.args.value fails full known.in-Some-oldest.field-0
+      known.replace-key.result (sym known.oldest.ensures.value ∙ known.in-Some-oldest.is)
+      known.replace-key.ensures.value in
+    known.end-self ∙ ap (λ it. of it cap) known.replace-key.ensures.after ∙ did.1
+      ∙ ap (put eq known.args.key known.args.value) (sym known.fields_of-self.is)
+
+-- ---- Another limit
+
+pub impl-LruCache-K-V-resize-shrink-init : needs.impl-LruCache-K-V-resize-shrink-init-goal
+impl-LruCache-K-V-resize-shrink-init g known =
+    let pairs = known.args.self.old.pairs in
+    let count = known.len-left.ensures.value in
+    (sym count, sym (take_of_length-le pairs (omega only (count))), inr count)
+
+-- The last pair of the first ones goes.
+take_less : {A : Type 0} (pairs all : List A) (n : ℕ) → length pairs ≡ n → pairs ≡ take n all
+    → (length (take (length pairs - 1) pairs) ≡ n - 1) × (take (length pairs - 1) pairs ≡ take (n - 1) all)
+take_less pairs all n count is =
+    (omega only (count, length-take (length pairs - 1) pairs),
+      ap (take (length pairs - 1)) is ∙ take-take (length pairs - 1) n all
+        ∙ ap (λ k. take k all) (omega only (count)))
+
+pub impl-LruCache-K-V-resize-shrink-preserved : needs.impl-LruCache-K-V-resize-shrink-preserved-goal
+impl-LruCache-K-V-resize-shrink-preserved g known =
+    let before = known.shrink.invariant in
+    let all = known.args.self.old.pairs in
+    let less = take_less known.shrink.self.pairs all known.shrink.left before.0 before.1 in
+    let now = ap (λ it. it.pairs) known.pop_lru.ensures.after in
+    let next : known.shrink.left - 1 ≡ known.left.result = sym known.left.is in
+    (ap length now ∙ less.0 ∙ next, now ∙ less.1 ∙ ap (λ n. take n all) next,
+      inl (omega only (known.shrink-test.is, next)))
+
+pub impl-LruCache-K-V-resize-invariant_of-self : needs.impl-LruCache-K-V-resize-invariant_of-self-goal
+impl-LruCache-K-V-resize-invariant_of-self g known =
+    let facts = known.get-room.ensures.value in
+    let count = size g.K-PartialEq.eq known.fields_of-self.table known.laws.ensures.value in
+    let there = ap (λ it. length it.pairs) (sym known.fields_of-self.is) ∙ known.shrink.invariant.0 in
+    record {
+      room = grind only (facts.0, facts.1);
+      fits = omega only (facts.0, count, there, known.shrink-test.is);
+    }
+
+pub impl-LruCache-K-V-resize-returns : needs.impl-LruCache-K-V-resize-returns-goal
+impl-LruCache-K-V-resize-returns g known =
+    let facts = known.get-room.ensures.value in
+    let kept = known.shrink.invariant in
+    let all = known.args.self.old.pairs in
+    let left = known.shrink.left in
+    let low = known.shrink-test.is in
+    let same : take left all ≡ take known.args.cap all =
+      elim kept.2 [
+        | inl high ↦ ap (λ n. take n all) (omega only (low, high, facts.0))
+        | inr whole ↦
+            take_of_length-le all (omega only (whole)) ∙ sym (take_of_length-le all (omega only (whole, low, facts.0)))
+      ] in
+    known.end-self
+      ∙ ap (λ pairs. record { pairs = pairs; cap = known.args.cap })
+        (ap (λ it. it.pairs) (sym known.fields_of-self.is) ∙ kept.1 ∙ same)

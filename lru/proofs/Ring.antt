@@ -1,0 +1,571 @@
+-- Copyright 2026 The lru-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The methods of the rings.
+from RattleGenerated.Prelude use ThisTarget
+mod Ring ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌
+use Rattle.lru.crate.needs as needs
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_back, at_front, same_or_not
+from Rattle.lru.crate.proofs.Links use next_append, next_is, next_take
+from Rattle.lru.crate.proofs.Moves use
+    Makes, after_leads, back_apart, back_bounds, before_leads, first_leads, front_apart,
+    front_bounds, last_leads, makes, push_apart, push_bounds, pushed, relocate_bounds, removed,
+    to_back, to_front, unlink_bounds
+from Rattle.lru.specs use
+    Inserts, Path, Relocates, Ringed, Unlinks, backed, first, fronted, last, list_of, next, prev,
+    renamed, without
+from Rattle.lru.types use rings-Link
+from native.List use get_elem?, length, length-take, lengths, take
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Two names for one list.
+read : (one other : List rings-Link) (i : ℕ) (link : rings-Link) → one ≡ other → get_elem? other i ≡ some link
+    → get_elem? one i ≡ some link
+read one other i link same is = ap (λ it. get_elem? it i) same ∙ is
+
+at_last : (links longer : List rings-Link) (link : rings-Link) (x : ℕ) → longer ≡ links ++ [ link ]
+    → x ≡ length links → get_elem? longer x ≡ some link
+at_last links longer link x is at = ap (λ it. get_elem? it x) is ∙ at_back links [ link ] x 0 (omega only (at))
+
+-- ---- Making
+
+pub rings-impl-Rings-new-loop-count-preserved {𝓁} : needs.rings-impl-Rings-new-loop-count-preserved-goal {𝓁}
+rings-impl-Rings-new-loop-count-preserved known =
+    let was = known.loop-count.invariant in
+    let grown = known.push.ensures.value in
+    let count = known.loop-count.count in
+    let same : length known.loop-count.links ≡ count = was.0 in
+    (grind only (grown, same, known.count.is, lengths), omega only (known.loop-count-test.is, known.count.is),
+      λ x below.
+        elim (same_or_not x count) [
+          | inl is ↦
+              at_last known.loop-count.links known.borrow-push.new (record { prev = count; next = count }) x grown
+                (is ∙ sym same) ∙ ap (λ i. some (record { prev = i; next = i })) (sym is)
+          | inr other ↦
+              let low : x < count = omega only (below, known.count.is, other) in
+              ap (λ links. get_elem? links x) grown
+                ∙ at_front known.loop-count.links [ record { prev = count; next = count } ] x (omega only (low, same))
+                ∙ was.2 x low
+        ])
+
+empty : (links : List rings-Link) (rings : ℕ) → length links ≡ rings
+    → ((x : ℕ) → x < rings → get_elem? links x ≡ some (record { prev = x; next = x }))
+    → Makes rings links (λ _. [])
+empty links rings size each =
+    makes rings 0 links (λ _. []) (omega only (size)) (record {
+      paths = λ ring small.
+          let is = next_is links ring (record { prev = ring; next = ring }) (each ring small) in (is.0, is.1);
+      distinct = λ _ _. tt;
+      inside = λ _ _ _ found. absurd (grind_qf only (found));
+      covers = λ item inside. absurd (omega only (inside, size));
+      ends = λ ring small. omega only (size, small);
+    })
+
+pub rings-impl-Rings-new-invariant_of-result {𝓁} : needs.rings-impl-Rings-new-invariant_of-result-goal {𝓁}
+rings-impl-Rings-new-invariant_of-result known =
+    let was = known.loop-count.invariant in
+    let all : known.loop-count.count ≡ known.args.rings = omega only (was.1, known.loop-count-test.is) in
+    record {
+      ringed =
+        (empty known.loop-count.links known.args.rings (was.0 ∙ all)
+          λ x small. was.2 x (omega only (all, small))).ringed;
+    }
+
+pub rings-impl-Rings-new-returns {𝓁} : needs.rings-impl-Rings-new-returns-goal {𝓁}
+rings-impl-Rings-new-returns known =
+    let was = known.loop-count.invariant in
+    let all : known.loop-count.count ≡ known.args.rings = omega only (was.1, known.loop-count-test.is) in
+    (refl, omega only (was.0, all),
+      (empty known.loop-count.links known.args.rings (was.0 ∙ all)
+        λ x small. was.2 x (omega only (all, small))).lists_are)
+
+-- ---- Reading
+
+pub rings-impl-Rings-first-returns {𝓁} : needs.rings-impl-Rings-first-returns-goal {𝓁}
+rings-impl-Rings-first-returns known =
+    let links = known.fields_of-self.links in
+    let rings = known.fields_of-self.rings in
+    let same = known.fields_of-self.is in
+    let ring = known.args.ring in
+    let small : ring < rings = subst (λ it. ring < it.rings) same known.requires in
+    let there =
+      read links known.deref-next.result.now ring known.element-value.value (sym known.deref-next.ensures.value)
+        known.element-value.is in
+    let is = next_is links ring known.element-value.value there in
+    let leads = first_leads rings links ring (list_of rings links ring) ring small
+      (known.invariant_of-self.ringed.paths ring small) in
+    let end : known.if-next-rings.value ≡ first (list_of rings links ring) =
+      elim known.if-next-rings.branch [
+        | inl way ↦ way.value-is ∙ sym (leads.0 (omega only (is.0, way.if-next-rings.is)))
+        | inr way ↦
+            way.value-is ∙ ap (λ x. some (x - rings)) (sym is.0) ∙ sym (leads.1 (omega only (is.0, way.if-next-rings.is)))
+      ] in
+    end ∙ ap (λ it. first (it.list ring)) (sym same)
+
+pub rings-impl-Rings-last-returns {𝓁} : needs.rings-impl-Rings-last-returns-goal {𝓁}
+rings-impl-Rings-last-returns known =
+    let links = known.fields_of-self.links in
+    let rings = known.fields_of-self.rings in
+    let same = known.fields_of-self.is in
+    let ring = known.args.ring in
+    let small : ring < rings = subst (λ it. ring < it.rings) same known.requires in
+    let there =
+      read links known.deref-prev.result.now ring known.element-value.value (sym known.deref-prev.ensures.value)
+        known.element-value.is in
+    let is = next_is links ring known.element-value.value there in
+    let leads = last_leads rings links ring (list_of rings links ring) ring none
+      (λ _. refl, λ far. absurd (omega only (small, far))) (known.invariant_of-self.ringed.paths ring small) in
+    let end : known.if-prev-rings.value ≡ last (list_of rings links ring) =
+      elim known.if-prev-rings.branch [
+        | inl way ↦ way.value-is ∙ sym (leads.0 (omega only (is.1, way.if-prev-rings.is)))
+        | inr way ↦
+            way.value-is ∙ ap (λ x. some (x - rings)) (sym is.1) ∙ sym (leads.1 (omega only (is.1, way.if-prev-rings.is)))
+      ] in
+    end ∙ ap (λ it. last (it.list ring)) (sym same)
+
+pub rings-impl-Rings-after-returns {𝓁} : needs.rings-impl-Rings-after-returns-goal {𝓁}
+rings-impl-Rings-after-returns known ring ring_small before rest splits =
+    let links = known.fields_of-self.links in
+    let rings = known.fields_of-self.rings in
+    let same = known.fields_of-self.is in
+    let item = known.args.item in
+    let small : ring < rings = subst (λ it. ring < it.rings) same ring_small in
+    let splits : list_of rings links ring ≡ before ++ item ∷ rest = ap (λ it. it.list ring) (sym same) ∙ splits in
+    let there =
+      read links known.deref-next.result.now (rings + item) known.element-value.value (sym known.deref-next.ensures.value)
+        known.element-value.is in
+    let is = next_is links (rings + item) known.element-value.value there in
+    let leads = after_leads rings links ring before item rest ring small
+      (subst (λ it. Path rings links ring it ring) splits (known.invariant_of-self.ringed.paths ring small)) in
+    elim known.if-next-rings.branch [
+      | inl way ↦ way.value-is ∙ sym (leads.0 (omega only (is.0, way.if-next-rings.is)))
+      | inr way ↦
+          way.value-is ∙ ap (λ x. some (x - rings)) (sym is.0) ∙ sym (leads.1 (omega only (is.0, way.if-next-rings.is)))
+    ]
+
+pub rings-impl-Rings-before-returns {𝓁} : needs.rings-impl-Rings-before-returns-goal {𝓁}
+rings-impl-Rings-before-returns known ring ring_small before rest splits =
+    let links = known.fields_of-self.links in
+    let rings = known.fields_of-self.rings in
+    let same = known.fields_of-self.is in
+    let item = known.args.item in
+    let small : ring < rings = subst (λ it. ring < it.rings) same ring_small in
+    let splits : list_of rings links ring ≡ before ++ item ∷ rest = ap (λ it. it.list ring) (sym same) ∙ splits in
+    let there =
+      read links known.deref-prev.result.now (rings + item) known.element-value.value (sym known.deref-prev.ensures.value)
+        known.element-value.is in
+    let is = next_is links (rings + item) known.element-value.value there in
+    let leads = before_leads rings links ring before item rest ring none
+      (λ _. refl, λ far. absurd (omega only (small, far)))
+      (subst (λ it. Path rings links ring it ring) splits (known.invariant_of-self.ringed.paths ring small)) in
+    elim known.if-prev-rings.branch [
+      | inl way ↦ way.value-is ∙ sym (leads.0 (omega only (is.1, way.if-prev-rings.is)))
+      | inr way ↦
+          way.value-is ∙ ap (λ x. some (x - rings)) (sym is.1) ∙ sym (leads.1 (omega only (is.1, way.if-prev-rings.is)))
+    ]
+
+-- ---- A new item
+
+longer_is : (links longer : List rings-Link) (link : rings-Link) → longer ≡ links ++ [ link ]
+    → (length longer ≡ length links + 1)
+      × ((i : ℕ) → i < length links → (next longer i ≡ next links i) × (prev longer i ≡ prev links i))
+longer_is links longer link is =
+    (grind only (is, lengths), λ i below.
+      let same = next_append links [ link ] i below in
+      (ap (λ it. next it i) is ∙ same.0, ap (λ it. prev it i) is ∙ same.1))
+
+pub rings-impl-Rings-push-link_after-requires-clause-bounds {𝓁}
+    : needs.rings-impl-Rings-push-link_after-requires-clause-bounds-goal {𝓁}
+rings-impl-Rings-push-link_after-requires-clause-bounds known =
+    let links = known.fields_of-self.links in
+    let longer = known.deref_mut.result.old in
+    let small : known.args.ring < known.fields_of-self.rings =
+      subst (λ it. known.args.ring < it.rings) known.fields_of-self.is known.requires in
+    let grown = longer_is links longer (record { prev = known.len-at.result; next = known.len-at.result })
+      (known.deref_mut.ensures.before ∙ known.push.ensures.value) in
+    push_bounds known.fields_of-self.rings links known.invariant_of-self.ringed longer known.args.ring grown.0 small grown.1
+
+pub rings-impl-Rings-push-link_after-requires-clause-apart {𝓁}
+    : needs.rings-impl-Rings-push-link_after-requires-clause-apart-goal {𝓁}
+rings-impl-Rings-push-link_after-requires-clause-apart known =
+    let links = known.fields_of-self.links in
+    let longer = known.deref_mut.result.old in
+    let small : known.args.ring < known.fields_of-self.rings =
+      subst (λ it. known.args.ring < it.rings) known.fields_of-self.is known.requires in
+    let grown = longer_is links longer (record { prev = known.len-at.result; next = known.len-at.result })
+      (known.deref_mut.ensures.before ∙ known.push.ensures.value) in
+    subst (λ at. (at ≢ known.args.ring) × (next longer known.args.ring ≢ at)) (sym known.len-at.ensures.value)
+      (push_apart known.fields_of-self.rings links known.invariant_of-self.ringed longer known.args.ring grown.0 small
+        grown.1)
+
+push_makes : (rings ring at : ℕ) (links longer new result : List rings-Link) → Ringed rings links → ring < rings
+    → at ≡ length links → longer ≡ links ++ [ record { prev = at; next = at } ]
+    → length new ≡ length longer → Inserts ring at longer new → result ≡ new
+    → Makes rings result (fronted ring (length links - rings) (list_of rings links))
+push_makes rings ring at links longer new result ringed small at_is is size inserts same =
+    let grown = longer_is links longer (record { prev = at; next = at }) is in
+    subst (λ it. Makes rings it (fronted ring (length links - rings) (list_of rings links))) (sym same)
+      (pushed rings links ringed longer ring grown.0 small grown.1 new size
+        (subst (λ it. Inserts ring it longer new) at_is inserts))
+
+pub rings-impl-Rings-push-invariant_of-self {𝓁} : needs.rings-impl-Rings-push-invariant_of-self-goal {𝓁}
+rings-impl-Rings-push-invariant_of-self known = record {
+  ringed =
+    (push_makes known.fields_of-self.rings known.args.ring known.len-at.result known.fields_of-self.links
+      known.deref_mut.result.old known.deref_mut.result.new known.borrow-deref_mut.new
+      known.invariant_of-self.ringed (subst (λ it. known.args.ring < it.rings) known.fields_of-self.is known.requires)
+      known.len-at.ensures.value (known.deref_mut.ensures.before ∙ known.push.ensures.value)
+      known.link_after.ensures.size known.link_after.ensures.unnamed-2 (sym known.deref_mut.ensures.after)).ringed;
+}
+
+pub rings-impl-Rings-push-returns-clause-unnamed-2 {𝓁} : needs.rings-impl-Rings-push-returns-clause-unnamed-2-goal {𝓁}
+rings-impl-Rings-push-returns-clause-unnamed-2 known i small =
+    let same = known.fields_of-self.is in
+    ap (λ it. it.list i) known.end-self
+      ∙ (push_makes known.fields_of-self.rings known.args.ring known.len-at.result known.fields_of-self.links
+        known.deref_mut.result.old known.deref_mut.result.new known.borrow-deref_mut.new
+        known.invariant_of-self.ringed (subst (λ it. known.args.ring < it.rings) same known.requires)
+        known.len-at.ensures.value (known.deref_mut.ensures.before ∙ known.push.ensures.value)
+        known.link_after.ensures.size known.link_after.ensures.unnamed-2 (sym known.deref_mut.ensures.after)).lists_are i
+        (subst (λ it. i < it.rings) same small)
+      ∙ ap (λ it. fronted known.args.ring it.items it.list i) (sym same)
+
+-- ---- Moving an item
+
+-- The link is out, whatever the lists are called.
+record Cut (links between : List rings-Link) (at : ℕ) : Type 0 where
+  size : length between ≡ length links
+  cut : Unlinks at links between
+
+cut_is : (links before after between : List rings-Link) (at : ℕ) → links ≡ before → after ≡ between
+    → length after ≡ length before → Unlinks at before after → Cut links between at
+cut_is links before after between at one other size cut = record {
+  size = ap length (sym other) ∙ size ∙ ap length (sym one);
+  cut = subst (λ it. Unlinks at it between) (sym one) (subst (Unlinks at before) other cut);
+}
+
+item_inside : (rings item at size : ℕ) → at ≡ rings + item → item < size - rings → at < size
+item_inside rings item at size at_is inside = omega only (at_is, inside)
+
+front_makes : (rings ring item at : ℕ) (links between new result : List rings-Link) → Ringed rings links
+    → ring < rings → at ≡ rings + item → at < length links → Cut links between at
+    → length new ≡ length between → Inserts ring at between new → result ≡ new
+    → Makes rings result (fronted ring item (λ j. without item (list_of rings links j)))
+front_makes rings ring item at links between new result ringed small at_is inside cut size inserts same =
+    subst (λ it. Makes rings it (fronted ring item (λ j. without item (list_of rings links j)))) (sym same)
+      (to_front rings links ringed item at at_is inside between cut.size cut.cut ring small new size inserts)
+
+back_makes : (rings ring item at place : ℕ) (links between new result : List rings-Link) → Ringed rings links
+    → ring < rings → at ≡ rings + item → at < length links → Cut links between at → prev between ring ≡ place
+    → length new ≡ length between → Inserts place at between new → result ≡ new
+    → Makes rings result (backed ring item (λ j. without item (list_of rings links j)))
+back_makes rings ring item at place links between new result ringed small at_is inside cut place_is size inserts same =
+    subst (λ it. Makes rings it (backed ring item (λ j. without item (list_of rings links j)))) (sym same)
+      (to_back rings links ringed item at at_is inside between cut.size cut.cut ring small new size
+        (subst (λ it. Inserts it at between new) (sym place_is) inserts))
+
+pub rings-impl-Rings-move_to_front-unlink-requires-clause-bounds {𝓁}
+    : needs.rings-impl-Rings-move_to_front-unlink-requires-clause-bounds-goal {𝓁}
+rings-impl-Rings-move_to_front-unlink-requires-clause-bounds known =
+    subst (λ it. (next it known.at.result < length it) × (prev it known.at.result < length it))
+      (sym known.deref_mut.ensures.before)
+      (unlink_bounds known.fields_of-self.rings known.fields_of-self.links known.invariant_of-self.ringed known.args.item
+        known.at.result known.at.is
+        (item_inside known.fields_of-self.rings known.args.item known.at.result (length known.fields_of-self.links) known.at.is
+        (subst (λ it. known.args.item < it.items) known.fields_of-self.is known.requires.1)))
+
+pub rings-impl-Rings-move_to_back-unlink-requires-clause-bounds {𝓁}
+    : needs.rings-impl-Rings-move_to_back-unlink-requires-clause-bounds-goal {𝓁}
+rings-impl-Rings-move_to_back-unlink-requires-clause-bounds known =
+    subst (λ it. (next it known.at.result < length it) × (prev it known.at.result < length it))
+      (sym known.deref_mut.ensures.before)
+      (unlink_bounds known.fields_of-self.rings known.fields_of-self.links known.invariant_of-self.ringed known.args.item
+        known.at.result known.at.is
+        (item_inside known.fields_of-self.rings known.args.item known.at.result (length known.fields_of-self.links) known.at.is
+        (subst (λ it. known.args.item < it.items) known.fields_of-self.is known.requires.1)))
+
+pub rings-impl-Rings-move_to_front-link_after-requires-clause-bounds {𝓁}
+    : needs.rings-impl-Rings-move_to_front-link_after-requires-clause-bounds-goal {𝓁}
+rings-impl-Rings-move_to_front-link_after-requires-clause-bounds known =
+    let cut = (cut_is known.fields_of-self.links known.deref_mut.result.old known.deref_mut.result.new known.deref_mut-2.result.old
+        known.at.result (sym known.deref_mut.ensures.before) (known.deref_mut.ensures.after ∙ sym known.deref_mut-2.ensures.before)
+        known.unlink.ensures.size known.unlink.ensures.unnamed-2) in
+    front_bounds known.fields_of-self.rings known.fields_of-self.links known.invariant_of-self.ringed
+      known.args.item known.at.result known.at.is
+      (item_inside known.fields_of-self.rings known.args.item known.at.result (length known.fields_of-self.links) known.at.is
+        (subst (λ it. known.args.item < it.items) known.fields_of-self.is known.requires.1))
+      known.deref_mut-2.result.old cut.size cut.cut known.args.ring
+      (subst (λ it. known.args.ring < it.rings) known.fields_of-self.is known.requires.0)
+
+pub rings-impl-Rings-move_to_front-link_after-requires-clause-apart {𝓁}
+    : needs.rings-impl-Rings-move_to_front-link_after-requires-clause-apart-goal {𝓁}
+rings-impl-Rings-move_to_front-link_after-requires-clause-apart known =
+    let cut = (cut_is known.fields_of-self.links known.deref_mut.result.old known.deref_mut.result.new known.deref_mut-2.result.old
+        known.at.result (sym known.deref_mut.ensures.before) (known.deref_mut.ensures.after ∙ sym known.deref_mut-2.ensures.before)
+        known.unlink.ensures.size known.unlink.ensures.unnamed-2) in
+    front_apart known.fields_of-self.rings known.fields_of-self.links known.invariant_of-self.ringed
+      known.args.item known.at.result known.at.is
+      (item_inside known.fields_of-self.rings known.args.item known.at.result (length known.fields_of-self.links) known.at.is
+        (subst (λ it. known.args.item < it.items) known.fields_of-self.is known.requires.1))
+      known.deref_mut-2.result.old cut.size cut.cut known.args.ring
+      (subst (λ it. known.args.ring < it.rings) known.fields_of-self.is known.requires.0)
+
+pub rings-impl-Rings-move_to_front-invariant_of-self {𝓁} : needs.rings-impl-Rings-move_to_front-invariant_of-self-goal {𝓁}
+rings-impl-Rings-move_to_front-invariant_of-self known = record {
+  ringed =
+    (front_makes known.fields_of-self.rings known.args.ring known.args.item known.at.result known.fields_of-self.links
+        known.deref_mut-2.result.old known.deref_mut-2.result.new known.borrow-deref_mut-2.new
+        known.invariant_of-self.ringed
+        (subst (λ it. known.args.ring < it.rings) known.fields_of-self.is known.requires.0) known.at.is
+        (item_inside known.fields_of-self.rings known.args.item known.at.result (length known.fields_of-self.links) known.at.is
+        (subst (λ it. known.args.item < it.items) known.fields_of-self.is known.requires.1))
+        (cut_is known.fields_of-self.links known.deref_mut.result.old known.deref_mut.result.new known.deref_mut-2.result.old
+        known.at.result (sym known.deref_mut.ensures.before) (known.deref_mut.ensures.after ∙ sym known.deref_mut-2.ensures.before)
+        known.unlink.ensures.size known.unlink.ensures.unnamed-2)
+        known.link_after.ensures.size known.link_after.ensures.unnamed-2 (sym known.deref_mut-2.ensures.after)).ringed;
+}
+
+pub rings-impl-Rings-move_to_front-returns-clause-unnamed-2 {𝓁}
+    : needs.rings-impl-Rings-move_to_front-returns-clause-unnamed-2-goal {𝓁}
+rings-impl-Rings-move_to_front-returns-clause-unnamed-2 known i small =
+    let same = known.fields_of-self.is in
+    ap (λ it. it.list i) known.end-self
+      ∙ (front_makes known.fields_of-self.rings known.args.ring known.args.item known.at.result known.fields_of-self.links
+        known.deref_mut-2.result.old known.deref_mut-2.result.new known.borrow-deref_mut-2.new
+        known.invariant_of-self.ringed
+        (subst (λ it. known.args.ring < it.rings) known.fields_of-self.is known.requires.0) known.at.is
+        (item_inside known.fields_of-self.rings known.args.item known.at.result (length known.fields_of-self.links) known.at.is
+        (subst (λ it. known.args.item < it.items) known.fields_of-self.is known.requires.1))
+        (cut_is known.fields_of-self.links known.deref_mut.result.old known.deref_mut.result.new known.deref_mut-2.result.old
+        known.at.result (sym known.deref_mut.ensures.before) (known.deref_mut.ensures.after ∙ sym known.deref_mut-2.ensures.before)
+        known.unlink.ensures.size known.unlink.ensures.unnamed-2)
+        known.link_after.ensures.size known.link_after.ensures.unnamed-2 (sym known.deref_mut-2.ensures.after)).lists_are i
+        (subst (λ it. i < it.rings) same small)
+      ∙ ap (λ it. fronted known.args.ring known.args.item (λ j. without known.args.item (it.list j)) i) (sym same)
+
+pub rings-impl-Rings-move_to_back-link_after-requires-clause-unnamed-1 {𝓁}
+    : needs.rings-impl-Rings-move_to_back-link_after-requires-clause-unnamed-1-goal {𝓁}
+rings-impl-Rings-move_to_back-link_after-requires-clause-unnamed-1 known =
+    let cut = (cut_is known.fields_of-self.links known.deref_mut.result.old known.deref_mut.result.new known.deref_mut-2.result.old
+        known.at.result (sym known.deref_mut.ensures.before) (known.deref_mut.ensures.after ∙ sym known.deref_mut-2.ensures.before)
+        known.unlink.ensures.size known.unlink.ensures.unnamed-2) in
+    let place_is : prev known.deref_mut-2.result.old known.args.ring ≡ known.element-value.value.prev =
+      (subst (λ it. prev it known.args.ring ≡ known.element-value.value.prev) (sym known.deref_mut-2.ensures.before)
+        (next_is known.borrow-deref_mut.new known.args.ring known.element-value.value
+        (read known.borrow-deref_mut.new known.deref-last.result.now known.args.ring known.element-value.value
+          (sym known.deref-last.ensures.value) known.element-value.is)).1) in
+    (subst (λ it. it < length known.deref_mut-2.result.old) place_is
+      (back_bounds known.fields_of-self.rings known.fields_of-self.links known.invariant_of-self.ringed
+      known.args.item known.at.result known.at.is
+      (item_inside known.fields_of-self.rings known.args.item known.at.result (length known.fields_of-self.links) known.at.is
+        (subst (λ it. known.args.item < it.items) known.fields_of-self.is known.requires.1))
+      known.deref_mut-2.result.old cut.size cut.cut known.args.ring
+      (subst (λ it. known.args.ring < it.rings) known.fields_of-self.is known.requires.0)).0,
+      omega only (cut.size,
+        (item_inside known.fields_of-self.rings known.args.item known.at.result (length known.fields_of-self.links) known.at.is
+        (subst (λ it. known.args.item < it.items) known.fields_of-self.is known.requires.1))))
+
+pub rings-impl-Rings-move_to_back-link_after-requires-clause-bounds {𝓁}
+    : needs.rings-impl-Rings-move_to_back-link_after-requires-clause-bounds-goal {𝓁}
+rings-impl-Rings-move_to_back-link_after-requires-clause-bounds known =
+    let cut = (cut_is known.fields_of-self.links known.deref_mut.result.old known.deref_mut.result.new known.deref_mut-2.result.old
+        known.at.result (sym known.deref_mut.ensures.before) (known.deref_mut.ensures.after ∙ sym known.deref_mut-2.ensures.before)
+        known.unlink.ensures.size known.unlink.ensures.unnamed-2) in
+    let place_is : prev known.deref_mut-2.result.old known.args.ring ≡ known.element-value.value.prev =
+      (subst (λ it. prev it known.args.ring ≡ known.element-value.value.prev) (sym known.deref_mut-2.ensures.before)
+        (next_is known.borrow-deref_mut.new known.args.ring known.element-value.value
+        (read known.borrow-deref_mut.new known.deref-last.result.now known.args.ring known.element-value.value
+          (sym known.deref-last.ensures.value) known.element-value.is)).1) in
+    subst (λ it. next known.deref_mut-2.result.old it < length known.deref_mut-2.result.old) place_is
+      (back_bounds known.fields_of-self.rings known.fields_of-self.links known.invariant_of-self.ringed
+      known.args.item known.at.result known.at.is
+      (item_inside known.fields_of-self.rings known.args.item known.at.result (length known.fields_of-self.links) known.at.is
+        (subst (λ it. known.args.item < it.items) known.fields_of-self.is known.requires.1))
+      known.deref_mut-2.result.old cut.size cut.cut known.args.ring
+      (subst (λ it. known.args.ring < it.rings) known.fields_of-self.is known.requires.0)).1
+
+pub rings-impl-Rings-move_to_back-link_after-requires-clause-apart {𝓁}
+    : needs.rings-impl-Rings-move_to_back-link_after-requires-clause-apart-goal {𝓁}
+rings-impl-Rings-move_to_back-link_after-requires-clause-apart known =
+    let cut = (cut_is known.fields_of-self.links known.deref_mut.result.old known.deref_mut.result.new known.deref_mut-2.result.old
+        known.at.result (sym known.deref_mut.ensures.before) (known.deref_mut.ensures.after ∙ sym known.deref_mut-2.ensures.before)
+        known.unlink.ensures.size known.unlink.ensures.unnamed-2) in
+    let place_is : prev known.deref_mut-2.result.old known.args.ring ≡ known.element-value.value.prev =
+      (subst (λ it. prev it known.args.ring ≡ known.element-value.value.prev) (sym known.deref_mut-2.ensures.before)
+        (next_is known.borrow-deref_mut.new known.args.ring known.element-value.value
+        (read known.borrow-deref_mut.new known.deref-last.result.now known.args.ring known.element-value.value
+          (sym known.deref-last.ensures.value) known.element-value.is)).1) in
+    subst (λ it. (known.at.result ≢ it) × (next known.deref_mut-2.result.old it ≢ known.at.result)) place_is
+      (back_apart known.fields_of-self.rings known.fields_of-self.links known.invariant_of-self.ringed
+      known.args.item known.at.result known.at.is
+      (item_inside known.fields_of-self.rings known.args.item known.at.result (length known.fields_of-self.links) known.at.is
+        (subst (λ it. known.args.item < it.items) known.fields_of-self.is known.requires.1))
+      known.deref_mut-2.result.old cut.size cut.cut known.args.ring
+      (subst (λ it. known.args.ring < it.rings) known.fields_of-self.is known.requires.0))
+
+pub rings-impl-Rings-move_to_back-invariant_of-self {𝓁} : needs.rings-impl-Rings-move_to_back-invariant_of-self-goal {𝓁}
+rings-impl-Rings-move_to_back-invariant_of-self known = record {
+  ringed =
+    (back_makes known.fields_of-self.rings known.args.ring known.args.item known.at.result known.element-value.value.prev known.fields_of-self.links
+        known.deref_mut-2.result.old known.deref_mut-2.result.new known.borrow-deref_mut-2.new
+        known.invariant_of-self.ringed
+        (subst (λ it. known.args.ring < it.rings) known.fields_of-self.is known.requires.0) known.at.is
+        (item_inside known.fields_of-self.rings known.args.item known.at.result (length known.fields_of-self.links) known.at.is
+        (subst (λ it. known.args.item < it.items) known.fields_of-self.is known.requires.1))
+        (cut_is known.fields_of-self.links known.deref_mut.result.old known.deref_mut.result.new known.deref_mut-2.result.old
+        known.at.result (sym known.deref_mut.ensures.before) (known.deref_mut.ensures.after ∙ sym known.deref_mut-2.ensures.before)
+        known.unlink.ensures.size known.unlink.ensures.unnamed-2)
+        (subst (λ it. prev it known.args.ring ≡ known.element-value.value.prev) (sym known.deref_mut-2.ensures.before)
+        (next_is known.borrow-deref_mut.new known.args.ring known.element-value.value
+        (read known.borrow-deref_mut.new known.deref-last.result.now known.args.ring known.element-value.value
+          (sym known.deref-last.ensures.value) known.element-value.is)).1)
+        known.link_after.ensures.size known.link_after.ensures.unnamed-2 (sym known.deref_mut-2.ensures.after)).ringed;
+}
+
+pub rings-impl-Rings-move_to_back-returns-clause-unnamed-2 {𝓁}
+    : needs.rings-impl-Rings-move_to_back-returns-clause-unnamed-2-goal {𝓁}
+rings-impl-Rings-move_to_back-returns-clause-unnamed-2 known i small =
+    let same = known.fields_of-self.is in
+    ap (λ it. it.list i) known.end-self
+      ∙ (back_makes known.fields_of-self.rings known.args.ring known.args.item known.at.result known.element-value.value.prev known.fields_of-self.links
+        known.deref_mut-2.result.old known.deref_mut-2.result.new known.borrow-deref_mut-2.new
+        known.invariant_of-self.ringed
+        (subst (λ it. known.args.ring < it.rings) known.fields_of-self.is known.requires.0) known.at.is
+        (item_inside known.fields_of-self.rings known.args.item known.at.result (length known.fields_of-self.links) known.at.is
+        (subst (λ it. known.args.item < it.items) known.fields_of-self.is known.requires.1))
+        (cut_is known.fields_of-self.links known.deref_mut.result.old known.deref_mut.result.new known.deref_mut-2.result.old
+        known.at.result (sym known.deref_mut.ensures.before) (known.deref_mut.ensures.after ∙ sym known.deref_mut-2.ensures.before)
+        known.unlink.ensures.size known.unlink.ensures.unnamed-2)
+        (subst (λ it. prev it known.args.ring ≡ known.element-value.value.prev) (sym known.deref_mut-2.ensures.before)
+        (next_is known.borrow-deref_mut.new known.args.ring known.element-value.value
+        (read known.borrow-deref_mut.new known.deref-last.result.now known.args.ring known.element-value.value
+          (sym known.deref-last.ensures.value) known.element-value.is)).1)
+        known.link_after.ensures.size known.link_after.ensures.unnamed-2 (sym known.deref_mut-2.ensures.after)).lists_are i
+        (subst (λ it. i < it.rings) same small)
+      ∙ ap (λ it. backed known.args.ring known.args.item (λ j. without known.args.item (it.list j)) i) (sym same)
+
+-- ---- Removing an item
+
+pub rings-impl-Rings-swap_remove-unlink-requires-clause-bounds {𝓁}
+    : needs.rings-impl-Rings-swap_remove-unlink-requires-clause-bounds-goal {𝓁}
+rings-impl-Rings-swap_remove-unlink-requires-clause-bounds known =
+    subst (λ it. (next it known.at.result < length it) × (prev it known.at.result < length it))
+      (sym known.deref_mut.ensures.before)
+      (unlink_bounds known.fields_of-self.rings known.fields_of-self.links known.invariant_of-self.ringed known.args.item
+        known.at.result known.at.is
+        (item_inside known.fields_of-self.rings known.args.item known.at.result (length known.fields_of-self.links) known.at.is
+        (subst (λ it. known.args.item < it.items) known.fields_of-self.is known.requires)))
+
+pub rings-impl-Rings-swap_remove-relocate-requires-clause-bounds {𝓁}
+    : needs.rings-impl-Rings-swap_remove-relocate-requires-clause-bounds-goal {𝓁}
+rings-impl-Rings-swap_remove-relocate-requires-clause-bounds known =
+    let cut = (cut_is known.fields_of-self.links known.deref_mut.result.old known.deref_mut.result.new known.borrow-deref_mut.new
+        known.at.result (sym known.deref_mut.ensures.before) known.deref_mut.ensures.after
+        known.unlink.ensures.size known.unlink.ensures.unnamed-2) in
+    let last_is : known.last.result ≡ length known.borrow-deref_mut.new - 1 =
+      omega only (known.last.is, known.len.ensures.value) in
+    subst (λ it. (next it known.last.result < length it) × (prev it known.last.result < length it))
+      (sym known.deref_mut-then-at-last.ensures.before)
+      (relocate_bounds known.fields_of-self.rings known.fields_of-self.links known.invariant_of-self.ringed
+        known.args.item known.at.result known.at.is
+        (item_inside known.fields_of-self.rings known.args.item known.at.result (length known.fields_of-self.links) known.at.is
+        (subst (λ it. known.args.item < it.items) known.fields_of-self.is known.requires))
+        known.borrow-deref_mut.new cut.size cut.cut known.last.result last_is known.if-at-last.is)
+
+-- What the branch leaves.
+record Moved (between moved : List rings-Link) (last at : ℕ) : Type 0 where
+  size : length moved ≡ length between
+  stays : at ≡ last → moved ≡ between
+  moves : at ≢ last → Relocates last at between moved
+
+stays_is : (between moved : List rings-Link) (last at : ℕ) → at ≡ last → moved ≡ between → Moved between moved last at
+stays_is between moved last at same is = record {
+  size = ap length is;
+  stays = λ _. is;
+  moves = λ other. absurd (other same);
+}
+
+moves_is : (between before after moved : List rings-Link) (last at : ℕ) → at ≢ last
+    → before ≡ between → after ≡ moved → length after ≡ length before → Relocates last at before after
+    → Moved between moved last at
+moves_is between before after moved last at other one two size is = record {
+  size = ap length (sym two) ∙ size ∙ ap length one;
+  stays = λ same. absurd (other same);
+  moves = λ _. subst (λ it. Relocates last at it moved) one (subst (Relocates last at before) two is);
+}
+
+remove_makes : (rings item at last : ℕ) (links between moved new : List rings-Link) → Ringed rings links
+    → at ≡ rings + item → at < length links → Cut links between at → last ≡ length between - 1
+    → Moved between moved last at → new ≡ take last moved
+    → Makes rings new (λ ring. renamed (length new - rings) item (without item (list_of rings links ring)))
+remove_makes rings item at last links between moved new ringed at_is inside cut last_is moving is =
+    let size : length new ≡ last =
+      let short : length (take last moved) ≡ last = grind only (moving.size, last_is, length-take) in
+      ap length is ∙ short in
+    removed rings links ringed item at at_is inside between cut.size cut.cut last moved new last_is size
+      (λ i below.
+        let same = next_take last moved i below in
+        (ap (λ it. next it i) is ∙ same.0, ap (λ it. prev it i) is ∙ same.1)) moving.stays moving.moves
+
+pub rings-impl-Rings-swap_remove-invariant_of-self {𝓁}
+    : needs.rings-impl-Rings-swap_remove-invariant_of-self-goal {𝓁}
+rings-impl-Rings-swap_remove-invariant_of-self known = record {
+  ringed =
+    (remove_makes known.fields_of-self.rings known.args.item known.at.result known.last.result known.fields_of-self.links
+        known.borrow-deref_mut.new known.if-at-last.self-links known.borrow-truncate.new known.invariant_of-self.ringed
+        known.at.is
+        (item_inside known.fields_of-self.rings known.args.item known.at.result (length known.fields_of-self.links) known.at.is
+        (subst (λ it. known.args.item < it.items) known.fields_of-self.is known.requires))
+        (cut_is known.fields_of-self.links known.deref_mut.result.old known.deref_mut.result.new known.borrow-deref_mut.new
+        known.at.result (sym known.deref_mut.ensures.before) known.deref_mut.ensures.after
+        known.unlink.ensures.size known.unlink.ensures.unnamed-2)
+        (omega only (known.last.is, known.len.ensures.value))
+        (elim known.if-at-last.branch [
+          | inl way ↦
+              moves_is known.borrow-deref_mut.new way.deref_mut-then-at-last.result.old
+                way.deref_mut-then-at-last.result.new known.if-at-last.self-links known.last.result known.at.result
+                way.if-at-last.is way.deref_mut-then-at-last.ensures.before
+                (way.deref_mut-then-at-last.ensures.after ∙ sym way.self-links-is) way.relocate.ensures.size
+                way.relocate.ensures.unnamed-2
+          | inr way ↦
+              stays_is known.borrow-deref_mut.new known.if-at-last.self-links known.last.result known.at.result
+                way.if-at-last.is way.self-links-is
+        ])
+        known.truncate.ensures.keeps).ringed;
+}
+
+pub rings-impl-Rings-swap_remove-returns-clause-unnamed-2 {𝓁}
+    : needs.rings-impl-Rings-swap_remove-returns-clause-unnamed-2-goal {𝓁}
+rings-impl-Rings-swap_remove-returns-clause-unnamed-2 known i small =
+    let same = known.fields_of-self.is in
+    ap (λ it. it.list i) known.end-self
+      ∙ (remove_makes known.fields_of-self.rings known.args.item known.at.result known.last.result known.fields_of-self.links
+        known.borrow-deref_mut.new known.if-at-last.self-links known.borrow-truncate.new known.invariant_of-self.ringed
+        known.at.is
+        (item_inside known.fields_of-self.rings known.args.item known.at.result (length known.fields_of-self.links) known.at.is
+        (subst (λ it. known.args.item < it.items) known.fields_of-self.is known.requires))
+        (cut_is known.fields_of-self.links known.deref_mut.result.old known.deref_mut.result.new known.borrow-deref_mut.new
+        known.at.result (sym known.deref_mut.ensures.before) known.deref_mut.ensures.after
+        known.unlink.ensures.size known.unlink.ensures.unnamed-2)
+        (omega only (known.last.is, known.len.ensures.value))
+        (elim known.if-at-last.branch [
+          | inl way ↦
+              moves_is known.borrow-deref_mut.new way.deref_mut-then-at-last.result.old
+                way.deref_mut-then-at-last.result.new known.if-at-last.self-links known.last.result known.at.result
+                way.if-at-last.is way.deref_mut-then-at-last.ensures.before
+                (way.deref_mut-then-at-last.ensures.after ∙ sym way.self-links-is) way.relocate.ensures.size
+                way.relocate.ensures.unnamed-2
+          | inr way ↦
+              stays_is known.borrow-deref_mut.new known.if-at-last.self-links known.last.result known.at.result
+                way.if-at-last.is way.self-links-is
+        ])
+        known.truncate.ensures.keeps).lists_are i
+        (subst (λ it. i < it.rings) same small)
+      ∙ ap (λ it. renamed it.items known.args.item (without known.args.item (list_of known.fields_of-self.rings known.fields_of-self.links i)))
+        (sym known.end-self)
+      ∙ ap (λ it. renamed known.args.self.new.items known.args.item (without known.args.item (it.list i))) (sym same)

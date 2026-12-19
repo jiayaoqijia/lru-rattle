@@ -1,0 +1,398 @@
+// Copyright 2026 The lru-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! A cache that drops what was used longest ago.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod iter;
+mod rings;
+mod table;
+
+pub use iter::{IntoIter, Iter};
+
+use crate::table::Table;
+use std::collections::{HashKey, HashQuery};
+use std::hash::{Hash, hash_one};
+use std::marker::Model;
+use std::mem;
+use std::num::NonZeroUsize;
+
+/// A map with room for a number of pairs. If it's full, a new pair pushes out the one that was used longest
+/// ago.
+///
+/// A contract sees the pairs, the one that was used last first, and the limit.
+#[keyed_by(Hash)]
+#[derive(Drop)]
+pub struct LruCache<K: Hash, V> {
+    table: Table<K, V>,
+    cap: NonZeroUsize,
+
+    ghost room: { 0 < cap },
+    ghost fits: { length table.entries ≤ cap },
+}
+
+impl<K: Hash, V> Model for LruCache<K, V> {
+    ghost Value = { specs.Cache K V };
+    ghost LruCache = { λ table cap. record { pairs = specs.picked table.entries table.recent; cap = cap } };
+}
+
+/// What becomes of a pair that comes in.
+enum Entered<K, V> {
+    Added,
+    /// The key was known. This is the new one, and the old value.
+    Replaced(K, V),
+    /// The pair that was pushed out.
+    Evicted(K, V),
+}
+
+impl<K: Hash, V> LruCache<K, V> {
+    pub fn new(cap: NonZeroUsize) -> LruCache<K, V>
+        ensures { result ≡ specs.empty cap }
+    {
+        cap.get();
+        LruCache { table: Table::new(), cap }
+    }
+
+    /// Its limit is the greatest `usize`.
+    pub fn unbounded() -> LruCache<K, V>
+        ensures { result ≡ specs.empty (2 ^ 64 - 1) }
+    {
+        LruCache::new(NonZeroUsize::MAX)
+    }
+
+    /// It does nothing, and says what holds of all caches.
+    #[inline(always)]
+    pub fn laws(&self)
+        ensures { specs.Lawful K-PartialEq.eq self.now }
+    {
+        self.table.laws();
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize
+        ensures { result ≡ length self.now.pairs }
+    {
+        self.table.laws();
+        self.table.len()
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool
+        ensures { result ≡ true ↔ (self.now.pairs ≡ []) }
+    {
+        self.len() == 0
+    }
+
+    #[inline]
+    pub fn cap(&self) -> NonZeroUsize
+        ensures { result ≡ self.now.cap }
+    {
+        self.cap
+    }
+
+    /// Puts a pair in front. If the key is known, only the value is replaced, and the old one comes back.
+    pub fn put(&mut self, key: K, value: V) -> Option<V>
+    where
+        K: Drop,
+        V: Drop,
+        ensures { result ≡ specs.value_of (specs.find (K-PartialEq.eq key) self.old.pairs) }
+        ensures after { self.new ≡ specs.put K-PartialEq.eq key value self.old }
+    {
+        match self.enter(key, value) {
+            Entered::Added => None,
+            Entered::Replaced(_, old) => Some(old),
+            Entered::Evicted(_, _) => None,
+        }
+    }
+
+    /// As `put`, but a pair that is pushed out comes back too.
+    pub fn push(&mut self, key: K, value: V) -> Option<(K, V)>
+        ensures { result ≡ specs.pushed K-PartialEq.eq key self.old }
+        ensures after { self.new ≡ specs.put K-PartialEq.eq key value self.old }
+    {
+        match self.enter(key, value) {
+            Entered::Added => None,
+            Entered::Replaced(key, old) => Some((key, old)),
+            Entered::Evicted(key, value) => Some((key, value)),
+        }
+    }
+
+    fn enter(&mut self, key: K, value: V) -> Entered<K, V>
+        ensures { result ≡ specs.entered K-PartialEq.eq key self.old }
+        ensures after { self.new ≡ specs.put K-PartialEq.eq key value self.old }
+    {
+        self.table.laws();
+        let hash = hash_one(&key);
+        if let Some(at) = self.table.find(&key, hash) {
+            let old = mem::replace(self.table.value_mut(at), value);
+            self.table.touch(at);
+            return Entered::Replaced(key, old);
+        }
+        if self.table.len() < self.cap.get() {
+            self.table.insert(key, value, hash);
+            return Entered::Added;
+        }
+        match self.table.oldest() {
+            Some(at) => {
+                let (key, value) = self.table.replace(at, key, value, hash);
+                Entered::Evicted(key, value)
+            }
+            None => unreachable!(),
+        }
+    }
+
+    /// The value of a key, which becomes the one that was used last.
+    pub fn get<Q: HashQuery>(&mut self, key: Q) -> Option<&V>
+    where
+        K: HashKey<Q>,
+        ensures {
+            elim result [ Some value ↦ Some value.now | None ↦ None ]
+            ≡ specs.value_of (specs.find (specs.against Q-PartialEq.eq K-Borrow.borrowed key) self.old.pairs)
+        }
+        ensures after { self.new ≡ specs.promoted (specs.against Q-PartialEq.eq K-Borrow.borrowed key) self.old }
+    {
+        match self.get_key_value(key) {
+            Some((_, value)) => Some(value),
+            None => None,
+        }
+    }
+
+    pub fn get_key_value<Q: HashQuery>(&mut self, key: Q) -> Option<(&K, &V)>
+    where
+        K: HashKey<Q>,
+        ensures {
+            elim result [ Some pair ↦ Some (specs.seen_pair pair) | None ↦ None ]
+            ≡ specs.find (specs.against Q-PartialEq.eq K-Borrow.borrowed key) self.old.pairs
+        }
+        ensures after { self.new ≡ specs.promoted (specs.against Q-PartialEq.eq K-Borrow.borrowed key) self.old }
+    {
+        self.table.laws();
+        match self.table.locate(key) {
+            Some(at) => {
+                self.table.touch(at);
+                Some(self.table.pair(at))
+            }
+            None => None,
+        }
+    }
+
+    /// As `get`, and the value can be changed.
+    pub fn get_mut<Q: HashQuery>(&mut self, key: Q) -> Option<&mut V>
+    where
+        K: HashKey<Q>,
+        ensures {
+            let test = specs.against Q-PartialEq.eq K-Borrow.borrowed key in
+            elim result [
+              | Some value ↦
+                  (stored : K)
+                  × (specs.find test self.old.pairs ≡ Some (stored, value.old))
+                  × (self.new
+                    ≡ record {
+                      pairs = (stored, value.new) ∷ specs.unless test self.old.pairs;
+                      cap = self.old.cap;
+                    })
+              | None ↦ (specs.find test self.old.pairs ≡ None) × (self.new ≡ self.old)
+            ]
+        }
+    {
+        self.table.laws();
+        match self.table.locate(key) {
+            Some(at) => {
+                self.table.touch(at);
+                Some(self.table.value_mut(at))
+            }
+            None => None,
+        }
+    }
+
+    /// The value of a key. The order stays as it is.
+    pub fn peek<Q: HashQuery>(&self, key: Q) -> Option<&V>
+    where
+        K: HashKey<Q>,
+        ensures {
+            elim result [ Some value ↦ Some value.now | None ↦ None ]
+            ≡ specs.value_of (specs.find (specs.against Q-PartialEq.eq K-Borrow.borrowed key) self.now.pairs)
+        }
+    {
+        self.table.laws();
+        match self.table.locate(key) {
+            Some(at) => {
+                let (_, value) = self.table.pair(at);
+                Some(value)
+            }
+            None => None,
+        }
+    }
+
+    pub fn peek_mut<Q: HashQuery>(&mut self, key: Q) -> Option<&mut V>
+    where
+        K: HashKey<Q>,
+        ensures {
+            let test = specs.against Q-PartialEq.eq K-Borrow.borrowed key in
+            elim result [
+              | Some value ↦
+                  (stored : K)
+                  × (specs.find test self.old.pairs ≡ Some (stored, value.old))
+                  × (self.new
+                    ≡ record { pairs = specs.with_value test value.new self.old.pairs; cap = self.old.cap })
+              | None ↦ (specs.find test self.old.pairs ≡ None) × (self.new ≡ self.old)
+            ]
+        }
+    {
+        self.table.laws();
+        match self.table.locate(key) {
+            Some(at) => Some(self.table.value_mut(at)),
+            None => None,
+        }
+    }
+
+    /// The pair that was used longest ago.
+    pub fn peek_lru(&self) -> Option<(&K, &V)>
+        ensures {
+            elim result [ Some pair ↦ Some (specs.seen_pair pair) | None ↦ None ] ≡ specs.last self.now.pairs
+        }
+    {
+        self.table.laws();
+        match self.table.oldest() {
+            Some(at) => Some(self.table.pair(at)),
+            None => None,
+        }
+    }
+
+    /// The pair that was used last.
+    pub fn peek_mru(&self) -> Option<(&K, &V)>
+        ensures {
+            elim result [ Some pair ↦ Some (specs.seen_pair pair) | None ↦ None ] ≡ specs.first self.now.pairs
+        }
+    {
+        self.table.laws();
+        match self.table.newest() {
+            Some(at) => Some(self.table.pair(at)),
+            None => None,
+        }
+    }
+
+    pub fn contains<Q: HashQuery>(&self, key: Q) -> bool
+    where
+        K: HashKey<Q>,
+        ensures { result ≡ specs.knows (specs.against Q-PartialEq.eq K-Borrow.borrowed key) self.now.pairs }
+    {
+        self.table.laws();
+        self.table.locate(key).is_some()
+    }
+
+    /// Takes a pair out and gives its value.
+    pub fn pop<Q: HashQuery>(&mut self, key: Q) -> Option<V>
+    where
+        K: HashKey<Q> + Drop,
+        ensures {
+            result
+            ≡ specs.value_of (specs.find (specs.against Q-PartialEq.eq K-Borrow.borrowed key) self.old.pairs)
+        }
+        ensures after { self.new ≡ specs.popped (specs.against Q-PartialEq.eq K-Borrow.borrowed key) self.old }
+    {
+        match self.pop_entry(key) {
+            Some((_, value)) => Some(value),
+            None => None,
+        }
+    }
+
+    pub fn pop_entry<Q: HashQuery>(&mut self, key: Q) -> Option<(K, V)>
+    where
+        K: HashKey<Q>,
+        ensures { result ≡ specs.find (specs.against Q-PartialEq.eq K-Borrow.borrowed key) self.old.pairs }
+        ensures after { self.new ≡ specs.popped (specs.against Q-PartialEq.eq K-Borrow.borrowed key) self.old }
+    {
+        self.table.laws();
+        match self.table.locate(key) {
+            Some(at) => Some(self.table.remove(at)),
+            None => None,
+        }
+    }
+
+    /// Takes out the pair that was used longest ago.
+    pub fn pop_lru(&mut self) -> Option<(K, V)>
+        ensures { result ≡ specs.last self.old.pairs }
+        ensures after { self.new ≡ specs.kept_to (length self.old.pairs - 1) self.old.cap self.old.pairs }
+    {
+        self.table.laws();
+        match self.table.oldest() {
+            Some(at) => Some(self.table.remove(at)),
+            None => None,
+        }
+    }
+
+    /// Takes out the pair that was used last.
+    pub fn pop_mru(&mut self) -> Option<(K, V)>
+        ensures { result ≡ specs.first self.old.pairs }
+        ensures after { self.new ≡ record { pairs = drop 1 self.old.pairs; cap = self.old.cap } }
+    {
+        self.table.laws();
+        match self.table.newest() {
+            Some(at) => Some(self.table.remove(at)),
+            None => None,
+        }
+    }
+
+    /// Puts a pair in front, as `get` does. It says whether the key is known.
+    pub fn promote<Q: HashQuery>(&mut self, key: Q) -> bool
+    where
+        K: HashKey<Q>,
+        ensures { result ≡ specs.knows (specs.against Q-PartialEq.eq K-Borrow.borrowed key) self.old.pairs }
+        ensures after { self.new ≡ specs.promoted (specs.against Q-PartialEq.eq K-Borrow.borrowed key) self.old }
+    {
+        self.table.laws();
+        match self.table.locate(key) {
+            Some(at) => {
+                self.table.touch(at);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Puts a pair at the end, where it's the next to go.
+    pub fn demote<Q: HashQuery>(&mut self, key: Q) -> bool
+    where
+        K: HashKey<Q>,
+        ensures { result ≡ specs.knows (specs.against Q-PartialEq.eq K-Borrow.borrowed key) self.old.pairs }
+        ensures after { self.new ≡ specs.demoted (specs.against Q-PartialEq.eq K-Borrow.borrowed key) self.old }
+    {
+        self.table.laws();
+        match self.table.locate(key) {
+            Some(at) => {
+                self.table.demote(at);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Sets another limit. The pairs that don't fit go, those that were used longest ago first.
+    pub fn resize(&mut self, cap: NonZeroUsize)
+    where
+        K: Drop,
+        V: Drop,
+        ensures { self.new ≡ specs.kept_to cap cap self.old.pairs }
+    {
+        let room = cap.get();
+        let mut left = self.len();
+        'shrink: while left > room {
+            self.pop_lru();
+            left -= 1;
+        }
+        self.table.laws();
+        self.cap = cap;
+    }
+
+    pub fn clear(&mut self)
+    where
+        K: Drop,
+        V: Drop,
+        ensures { self.new ≡ specs.empty self.old.cap }
+    {
+        self.table.clear();
+    }
+}

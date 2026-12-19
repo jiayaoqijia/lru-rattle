@@ -1,0 +1,221 @@
+-- Copyright 2026 The lru-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the methods of the rings do, in terms of the lists of links before and after each step.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.lru.crate.proofs.Numbers use either, without_gone
+from Rattle.lru.crate.proofs.Paths use
+    Inner, back_inside, back_leads, back_other, covered, extended, front_inside, front_other,
+    listed, put_back, put_front, ringed, shortened, unlinked
+from Rattle.lru.specs use
+    Holds, Inserts, Path, Relocates, Ringed, Unlinks, backed, first, fronted, has, last, last_or,
+    list_of, next, prev, renamed, without
+from Rattle.lru.types use rings-Link
+from native.List use length
+from std.Bool use false
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ (rings : ℕ) where
+  -- ---- Reading
+
+  -- What a link to `x` means: the end of a ring, or an item.
+  abbrev pub Leads : ℕ → Option ℕ → Type 0
+  Leads x item = (x < rings → item ≡ none) × (rings ≤ x → item ≡ some (x - rings))
+
+  leads_end : (x ring : ℕ) → x ≡ ring → ring < rings → Leads x none
+  leads_end x ring same small = (λ _. refl, λ far. absurd (omega only (same, small, far)))
+
+  leads_item : (x item : ℕ) → x ≡ rings + item → Leads x (some item)
+  leads_item x item same =
+      let back : item ≡ x - rings = omega only (same) in
+      (λ near. absurd (omega only (same, near)), λ _. ap some back)
+
+  pub first_leads : (links : List rings-Link) (x : ℕ) (list : List ℕ) (ring : ℕ) → ring < rings
+      → Path rings links x list ring → Leads (next links x) (first list)
+  first_leads links x [] ring small (ahead, _) = leads_end (next links x) ring ahead small
+  first_leads links x (y ∷ _) ring small (ahead, _, _) = leads_item (next links x) y ahead
+
+  pub last_leads : (links : List rings-Link) (x : ℕ) (list : List ℕ) (ring : ℕ) (other : Option ℕ) → Leads x other
+      → Path rings links x list ring → Leads (prev links ring) (last_or other list)
+  last_leads links x [] ring other leads (_, behind) = subst (λ it. Leads it other) (sym behind) leads
+  last_leads links x (y ∷ rest) ring _ _ (_, _, path) =
+      last_leads links (rings + y) rest ring (some y) (leads_item (rings + y) y refl) path
+
+  pub after_leads : (links : List rings-Link) (x : ℕ) (before : List ℕ) (item : ℕ) (rest : List ℕ) (ring : ℕ)
+      → ring < rings → Path rings links x (before ++ item ∷ rest) ring
+      → Leads (next links (rings + item)) (first rest)
+  after_leads links x [] item rest ring small (_, _, path) = first_leads links (rings + item) rest ring small path
+  after_leads links x (y ∷ before) item rest ring small (_, _, path) =
+      after_leads links (rings + y) before item rest ring small path
+
+  pub before_leads : (links : List rings-Link) (x : ℕ) (before : List ℕ) (item : ℕ) (rest : List ℕ) (ring : ℕ)
+      (other : Option ℕ) → Leads x other → Path rings links x (before ++ item ∷ rest) ring
+      → Leads (prev links (rings + item)) (last_or other before)
+  before_leads links x [] item rest ring other leads (_, behind, _) =
+      subst (λ it. Leads it other) (sym behind) leads
+  before_leads links x (y ∷ before) item rest ring _ _ (_, _, path) =
+      before_leads links (rings + y) before item rest ring (some y) (leads_item (rings + y) y refl) path
+
+  -- ---- Changing
+
+  -- These links are of rings with these lists.
+  pub record Makes (links : List rings-Link) (lists : ℕ → List ℕ) : Type 0 where
+    pub ringed : Ringed rings links
+    pub lists_are : (ring : ℕ) → ring < rings → list_of rings links ring ≡ lists ring
+
+  pub makes : (free : ℕ) (links : List rings-Link) (lists : ℕ → List ℕ)
+      → length links ≤ rings + free → Holds free rings links lists → Makes links lists
+  makes free links lists all holds = record {
+    ringed = ringed rings free links lists (λ item inside. omega only (all, inside)) holds;
+    lists_are = listed rings free links lists holds;
+  }
+
+  mod _ (links : List rings-Link) (is : Ringed rings links) where
+    old : ℕ → List ℕ
+    old = list_of rings links
+
+    enough : (ring : ℕ) → ring < rings → rings ≤ length links
+    enough ring small =
+        let last_inside : rings - 1 < length links = is.ends (rings - 1) (omega only (small)) in
+        omega only (small, last_inside)
+
+    any : (item : ℕ) → rings + item < length links → item ≢ length links
+    any item inside = omega only (inside)
+
+    -- A new item, with a link of its own.
+    mod _ (longer : List rings-Link) (ring : ℕ) (size : length longer ≡ length links + 1) (small : ring < rings)
+        (same : (i : ℕ) → i < length links → (next longer i ≡ next links i) × (prev longer i ≡ prev links i))
+        where
+      item : ℕ
+      item = length links - rings
+
+      grown : Holds item rings longer (list_of rings links)
+      unfolding item
+      grown =
+          extended rings (length links) links longer (list_of rings links) size same any (enough ring small) is
+
+      at_end : length links ≡ rings + item
+      unfolding item
+      at_end = omega only (enough ring small)
+
+      new_to_all : (i : ℕ) → i < rings → has item (list_of rings links i) ≡ false
+      new_to_all i i_small =
+          elim (either (has item (list_of rings links i))) [
+            | inl there ↦ absurd (omega only (at_end, is.inside i i_small item there))
+            | inr absent ↦ absent
+          ]
+
+      pub push_bounds : next longer ring < length longer
+      push_bounds =
+          front_inside rings longer (list_of rings links ring) ring (grown.ends ring small) (grown.inside ring small)
+            (grown.paths ring small)
+
+      pub push_apart : (length links ≢ ring) × (next longer ring ≢ length links)
+      push_apart =
+          (omega only (small, enough ring small),
+            λ e. front_other rings longer (list_of rings links ring) ring item small (new_to_all ring small)
+              (grown.paths ring small) (e ∙ at_end))
+
+      pub pushed : (new : List rings-Link) → length new ≡ length longer → Inserts ring (length links) longer new
+          → Makes new (fronted ring (length links - rings) (list_of rings links))
+      unfolding item
+      pushed new new_size inserts =
+          makes (length longer) new (fronted ring item (list_of rings links)) (omega only (new_size))
+            (put_front rings longer new (list_of rings links) ring item new_size small (omega only (at_end, size))
+              new_to_all grown (subst (λ at. Inserts ring at longer new) at_end inserts))
+
+    -- An item's link is taken out.
+    mod _ (item at : ℕ) (at_is : at ≡ rings + item) (inside : at < length links) where
+      its : Inner rings links item
+      its =
+          covered rings (length links) links (list_of rings links) is item (omega only (at_is, inside))
+            (omega only (at_is, inside))
+
+      pub unlink_bounds : (next links at < length links) × (prev links at < length links)
+      unlink_bounds =
+          (subst (λ i. next links i < length links) (sym at_is) its.next_inside,
+            subst (λ i. prev links i < length links) (sym at_is) its.prev_inside)
+
+      mod _ (between : List rings-Link) (size : length between ≡ length links) (cut : Unlinks at links between) where
+        out : Holds item rings between (λ ring. without item (list_of rings links ring))
+        out =
+            unlinked rings (length links) links between (list_of rings links) item size any is (omega only (at_is, inside))
+              (subst (λ i. Unlinks i links between) at_is cut)
+
+        gone : (ring : ℕ) → ring < rings → has item (without item (list_of rings links ring)) ≡ false
+        gone ring _ = without_gone item (list_of rings links ring)
+
+        mod _ (ring : ℕ) (small : ring < rings) where
+          pub front_bounds : next between ring < length between
+          front_bounds =
+              front_inside rings between (without item (list_of rings links ring)) ring (out.ends ring small)
+                (out.inside ring small) (out.paths ring small)
+
+          pub front_apart : (at ≢ ring) × (next between ring ≢ at)
+          front_apart =
+              (omega only (small, at_is),
+                λ e. front_other rings between (without item (list_of rings links ring)) ring item small
+                  (gone ring small) (out.paths ring small) (e ∙ at_is))
+
+          pub to_front : (new : List rings-Link) → length new ≡ length between → Inserts ring at between new
+              → Makes new (fronted ring item (λ j. without item (list_of rings links j)))
+          to_front new new_size inserts =
+              makes (length between) new (fronted ring item (λ j. without item (list_of rings links j)))
+                (omega only (new_size))
+                (put_front rings between new (λ j. without item (list_of rings links j)) ring item new_size small
+                  (omega only (at_is, inside, size)) gone out (subst (λ i. Inserts ring i between new) at_is inserts))
+
+          comes_back : next between (prev between ring) ≡ ring
+          comes_back =
+              back_leads rings between ring (without item (list_of rings links ring)) ring (out.paths ring small)
+
+          pub back_bounds : (prev between ring < length between) × (next between (prev between ring) < length between)
+          back_bounds =
+              (back_inside rings between ring (without item (list_of rings links ring)) ring (out.ends ring small)
+                (out.inside ring small) (out.paths ring small), subst (λ i. i < length between) (sym comes_back) (out.ends ring small))
+
+          pub back_apart : (at ≢ prev between ring) × (next between (prev between ring) ≢ at)
+          back_apart =
+              (λ e. back_other rings between ring (without item (list_of rings links ring)) ring item
+                (omega only (small)) (gone ring small) (out.paths ring small) (sym e ∙ at_is),
+                λ e. omega only (small, at_is, sym comes_back ∙ e))
+
+          pub to_back : (new : List rings-Link) → length new ≡ length between
+              → Inserts (prev between ring) at between new
+              → Makes new (backed ring item (λ j. without item (list_of rings links j)))
+          to_back new new_size inserts =
+              makes (length between) new (backed ring item (λ j. without item (list_of rings links j)))
+                (omega only (new_size))
+                (put_back rings between new (λ j. without item (list_of rings links j)) ring item new_size small
+                  (omega only (at_is, inside, size)) gone out
+                  (subst (λ i. Inserts (prev between ring) i between new) at_is inserts))
+
+        pub relocate_bounds : (last : ℕ) → last ≡ length between - 1 → at ≢ last
+            → (next between last < length between) × (prev between last < length between)
+        relocate_bounds last last_is other =
+            let same : last ≡ rings + (last - rings) = omega only (last_is, at_is, inside, size) in
+            let its =
+              covered rings item between (λ ring. without item (list_of rings links ring)) out (last - rings)
+                (omega only (last_is, at_is, inside, size)) (omega only (last_is, at_is, inside, size, other)) in
+            (subst (λ i. next between i < length between) (sym same) its.next_inside,
+              subst (λ i. prev between i < length between) (sym same) its.prev_inside)
+
+        pub removed : (last : ℕ) (moved new : List rings-Link) → last ≡ length between - 1 → length new ≡ last
+            → ((i : ℕ) → i < last → (next new i ≡ next moved i) × (prev new i ≡ prev moved i))
+            → (at ≡ last → moved ≡ between) → (at ≢ last → Relocates last at between moved)
+            → Makes new (λ ring. renamed (length new - rings) item (without item (list_of rings links ring)))
+        removed last moved new last_is new_size same if_last if_not =
+            let last_item = length new - rings in
+            let last_at : last ≡ rings + last_item = omega only (last_is, at_is, inside, size, new_size) in
+            makes (length new) new
+              (λ ring. renamed last_item item (without item (list_of rings links ring))) (omega)
+              (shortened rings between moved new (λ ring. without item (list_of rings links ring)) last_item item
+                (omega only (last_at, last_is, at_is, inside, size)) (omega only (last_at, new_size))
+                (λ i below. same i (omega only (last_at, below))) (omega only (last_at, last_is, at_is, inside, size))
+                gone out (λ e. if_last (omega only (at_is, last_at, e)))
+                (λ e. subst (λ i. Relocates (rings + last_item) i between moved) at_is
+                  (subst (λ i. Relocates i at between moved) last_at (if_not λ same. e (omega only (at_is, last_at, same))))))

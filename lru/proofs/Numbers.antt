@@ -1,0 +1,132 @@
+-- Copyright 2026 The lru-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Lists of numbers: which are there, without one, and with one renamed.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use same_or_not
+from Rattle.lru.specs use Distinct, backed, fronted, has, rename, renamed, without
+from native.Bool use eqb
+from native.List use length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, refl, ◌≡◌
+
+-- Both ways that a test can go, with what it says.
+pub either : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+either true = inl refl
+either false = inr refl
+
+pub has_without : (item : ℕ) (list : List ℕ) (i : ℕ)
+    → has i (without item list) ≡ (has i list && not (eqb i item))
+has_without _ [] _ = refl
+has_without item (x ∷ rest) i = grind (has_without item rest i)
+
+pub without_gone : (item : ℕ) (list : List ℕ) → has item (without item list) ≡ false
+without_gone item list = grind only (has_without item list item)
+
+pub without_absent : (item : ℕ) (list : List ℕ) → has item list ≡ false → without item list ≡ list
+without_absent _ [] _ = refl
+without_absent item (x ∷ rest) absent = grind (without_absent item rest)
+
+pub distinct_without : (item : ℕ) (list : List ℕ) → Distinct list → Distinct (without item list)
+distinct_without _ [] _ = tt
+distinct_without item (x ∷ rest) (apart, more) =
+    elim (either (eqb x item)) [
+      | inl same ↦ rw same (distinct_without item rest more)
+      | inr other ↦ rw other (grind only (has_without item rest x, apart), distinct_without item rest more)
+    ]
+
+pub length_without : (item : ℕ) (list : List ℕ) → Distinct list → has item list ≡ true
+    → length (without item list) + 1 ≡ length list
+length_without _ [] _ found = grind
+length_without item (x ∷ rest) (apart, more) found =
+    elim (either (eqb x item)) [
+      | inl same ↦ grind (without_absent item rest)
+      | inr other ↦ grind (length_without item rest more)
+    ]
+
+-- As many different numbers below `n` as there are at most.
+pub few : (n : ℕ) (list : List ℕ) → Distinct list → ((i : ℕ) → has i list ≡ true → i < n) → length list ≤ n
+few _ [] _ _ = omega
+few zero (x ∷ rest) _ inside = absurd (omega (inside x (grind)))
+few (suc n) (x ∷ rest) distinct inside =
+    elim (either (has n (x ∷ rest))) [
+      | inl there ↦ omega (length_without n (x ∷ rest) distinct there,
+          few n (without n (x ∷ rest)) (distinct_without n (x ∷ rest) distinct) below)
+      | inr absent ↦ omega (few n (x ∷ rest) distinct λ i found. smaller i found absent)
+    ]
+  where
+    below : (i : ℕ) → has i (without n (x ∷ rest)) ≡ true → i < n
+    below i found =
+        let parts = has_without n (x ∷ rest) i in
+        let there : has i (x ∷ rest) ≡ true = grind_qf only (parts, found) in
+        let other : eqb i n ≡ false = grind_qf only (parts, found) in grind only (inside i there, other)
+    smaller : (i : ℕ) → has i (x ∷ rest) ≡ true → has n (x ∷ rest) ≡ false → i < n
+    smaller i found absent =
+        elim (same_or_not i n) [
+          | inl same ↦ absurd (grind_qf only (ap (λ j. has j (x ∷ rest)) same, found, absent))
+          | inr other ↦ omega (inside i found, other)
+        ]
+
+-- ---- Renaming
+
+pub renamed_absent : (from to : ℕ) (list : List ℕ) → has from list ≡ false → renamed from to list ≡ list
+renamed_absent _ _ [] _ = refl
+renamed_absent from to (x ∷ rest) absent = grind (renamed_absent from to rest)
+
+pub has_renamed : (from to : ℕ) (list : List ℕ) (i : ℕ) → has to list ≡ false
+    → has i (renamed from to list) ≡ cond (eqb i to) (has from list) (has i list && not (eqb i from))
+has_renamed _ _ [] i _ = grind
+has_renamed from to (x ∷ rest) i absent = grind (has_renamed from to rest i)
+
+pub distinct_renamed : (from to : ℕ) (list : List ℕ) → has to list ≡ false → Distinct list
+    → Distinct (renamed from to list)
+distinct_renamed _ _ [] _ _ = tt
+distinct_renamed from to (x ∷ rest) absent (apart, more) =
+    (grind (has_renamed from to rest (rename from to x)), distinct_renamed from to rest (grind) more)
+
+pub length_renamed : (from to : ℕ) (list : List ℕ) → length (renamed from to list) ≡ length list
+length_renamed _ _ [] = refl
+length_renamed from to (_ ∷ rest) = grind (length_renamed from to rest)
+
+-- ---- At an end
+
+pub has_append : (one other : List ℕ) (i : ℕ) → has i (one ++ other) ≡ (has i one || has i other)
+has_append [] _ _ = refl
+has_append (x ∷ rest) other i = grind (has_append rest other i)
+
+pub distinct_append : (list : List ℕ) (item : ℕ) → Distinct list → has item list ≡ false
+    → Distinct (list ++ [ item ])
+distinct_append [] _ _ _ = (refl, tt)
+distinct_append (x ∷ rest) item (apart, more) absent =
+    (grind (has_append rest [ item ] x), distinct_append rest item more (grind))
+
+pub length_back : (list : List ℕ) (item : ℕ) → length (list ++ [ item ]) ≡ length list + 1
+length_back [] _ = refl
+length_back (_ ∷ rest) item = grind (length_back rest item)
+
+-- ---- Each definition at one place
+
+pub without_same : (item y : ℕ) (rest : List ℕ) → y ≡ item → without item rest ≡ without item (y ∷ rest)
+without_same item y rest same = grind only (same)
+
+pub without_other : (item y : ℕ) (rest : List ℕ) → y ≢ item → y ∷ without item rest ≡ without item (y ∷ rest)
+without_other item y rest other = grind only (other)
+
+pub fronted_at : (ring item : ℕ) (lists : ℕ → List ℕ) (i : ℕ) → i ≡ ring
+    → item ∷ lists i ≡ fronted ring item lists i
+fronted_at ring item lists i same = grind only (same)
+
+pub fronted_other : (ring item : ℕ) (lists : ℕ → List ℕ) (i : ℕ) → i ≢ ring
+    → lists i ≡ fronted ring item lists i
+fronted_other ring item lists i other = grind only (other)
+
+pub backed_at : (ring item : ℕ) (lists : ℕ → List ℕ) (i : ℕ) → i ≡ ring
+    → lists i ++ [ item ] ≡ backed ring item lists i
+backed_at ring item lists i same = grind only (same)
+
+pub backed_other : (ring item : ℕ) (lists : ℕ → List ℕ) (i : ℕ) → i ≢ ring
+    → lists i ≡ backed ring item lists i
+backed_other ring item lists i other = grind only (other)
