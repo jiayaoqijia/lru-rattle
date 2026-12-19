@@ -1,0 +1,44 @@
+-- Copyright 2026 The lru-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌
+from Rattle.core.contracts use cmp-scalars-impl-PartialEq-for-u32-members
+from Rattle.example.crate.needs use
+    sum_with-returns-clause-right-goal, sum_with-returns-in-Some-clause-right-goal, sum_with-returns-in-Some-goal
+from Rattle.lru.specs.Lemmas use Each, each_promoted, each_put, each_value
+from std.Option use none, some
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+-- What holds of every pair in the cache.
+abbrev Right : ℕ × ℕ → Type 0
+Right pair = pair.1 * 2 ≡ pair.0 * (pair.0 + 1)
+
+-- A value that `get` gives is right for its key, which is this one.
+pub sum_with-returns-in-Some {𝓁} : sum_with-returns-in-Some-goal {𝓁}
+sum_with-returns-in-Some known =
+    let n = known.args.n in
+    let sum = known.in-Some.field-0.now in
+    let found = each_value Right _ known.args.cache.old.pairs known.requires.right sum
+      (sym known.get.ensures.value ∙ ap (λ it. elim it [ some value ↦ some value.now | none ↦ none ]) known.in-Some.is) in
+    subst (λ k. Right (k, sum)) (grind only (found.2)) found.1
+
+pub sum_with-returns-in-Some-clause-right {𝓁} : sum_with-returns-in-Some-clause-right-goal {𝓁}
+sum_with-returns-in-Some-clause-right known =
+    subst (λ it. Each Right it.pairs) (sym (known.end-cache ∙ known.get.ensures.after))
+      (each_promoted Right _ known.args.cache.old known.requires.right)
+
+pub sum_with-returns-clause-right {𝓁} : sum_with-returns-clause-right-goal {𝓁}
+sum_with-returns-clause-right known =
+    let n = known.args.n in
+    let sum = known.sum_to-sum.result in
+    let equal = (cmp-scalars-impl-PartialEq-for-u32-members {𝓁}).eq in
+    let before = subst (λ it. Each Right it.pairs) (sym known.get.ensures.after)
+      (each_promoted Right _ known.args.cache.old known.requires.right) in
+    subst (λ it. Each Right it.pairs) (sym known.put.ensures.after)
+      (each_put Right equal n sum known.borrow-get.new before known.sum_to-sum.ensures.value
+        (λ other same. subst (λ k. Right (k, sum)) (grind only (same)) known.sum_to-sum.ensures.value))

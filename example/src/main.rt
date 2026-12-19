@@ -1,0 +1,60 @@
+// Copyright 2026 The lru-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Uses a cache, and proves that a function that remembers its answers still gives the right ones.
+
+ghost { from Rattle.lru.specs.Lemmas use Each };
+
+use lru::LruCache;
+use std::num::NonZeroUsize;
+
+/// The sum of the numbers up to this one, the slow way.
+#[total]
+fn sum_to(n: u32) -> u64
+    requires { n < 2 ^ 16 }
+    ensures { result * 2 ≡ n * (n + 1) }
+{
+    let mut sum: u64 = 0;
+    let mut i: u32 = 0;
+    'add: while i < n {
+        i += 1;
+        sum += i as u64;
+    }
+    sum
+}
+
+/// The same, but it looks in the cache first. What the cache has is right before and after.
+#[total]
+pub fn sum_with(cache: &mut LruCache<u32, u64>, n: u32) -> u64
+    requires { n < 2 ^ 16 }
+    requires right { Each (λ pair. pair.1 * 2 ≡ pair.0 * (pair.0 + 1)) cache.old.pairs }
+    ensures { result * 2 ≡ n * (n + 1) }
+    ensures right { Each (λ pair. pair.1 * 2 ≡ pair.0 * (pair.0 + 1)) cache.new.pairs }
+{
+    if let Some(sum) = cache.get(&n) {
+        return *sum;
+    }
+    let sum = sum_to(n);
+    cache.put(n, sum);
+    sum
+}
+
+#[unconfined]
+fn main() {
+    let mut cache = LruCache::new(NonZeroUsize::new(2).unwrap());
+    cache.put("apple", 3);
+    cache.put("banana", 2);
+    assert!(cache.get("apple") == Some(&3));
+
+    // There is room for two, and "banana" was used longest ago.
+    assert!(cache.push("cherry", 5) == Some(("banana", 2)));
+    assert!(!cache.contains("banana"));
+    for (key, value) in &cache {
+        println!("{key}: {value}");
+    }
+
+    let mut sums = LruCache::new(NonZeroUsize::new(100).unwrap());
+    assert!(sum_with(&mut sums, 1000) == 500500);
+    assert!(sum_with(&mut sums, 1000) == 500500);
+    assert!(sums.len() == 1);
+}

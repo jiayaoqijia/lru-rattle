@@ -1,0 +1,12 @@
+{
+  "name": "lru-rattle",
+  "version": "0.1.0",
+  "description": "Use lru-rattle, a proved `LruCache<K, V>` for Rattle, which pushes out the pair that was used longest ago when it is full.",
+  "author": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "license": "GPL-3.0-only",
+  "homepage": "https://github.com/jiayaoqijia/lru-rattle",
+  "repository": "https://github.com/jiayaoqijia/lru-rattle"
+}
